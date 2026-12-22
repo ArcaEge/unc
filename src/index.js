@@ -92,9 +92,16 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
             if (answer?.kind === 'collection') return collection(answer, { formatOf, open });
             return answer?.kind === 'picture' ? answer : finish(answer);
         };
+        const guarded = async (work) => {
+            try {
+                return await work();
+            } catch (error) {
+                throw signal?.aborted ? error : readable(error);
+            }
+        };
         if (source?.kind && byId.has(source.kind)) {
             await ready();
-            return settle(await byId.get(source.kind).open({ source }, ctx));
+            return guarded(async () => settle(await byId.get(source.kind).open({ source }, ctx)));
         }
         const address = typeof source === 'string' || source instanceof URL ? fileNameOf(source) : '';
         const name = options.name ?? (source?.name || address);
@@ -109,11 +116,7 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
         // A collection or a saved picture has its own words for what's wrong.
         if (about.tier === 'collection' || about.tier === 'picture') return settle(await format.open(file, ctx));
         if (buffer.byteLength === 0) throw new Error('the file is empty');
-        try {
-            return settle(await format.open(file, ctx));
-        } catch (error) {
-            throw signal?.aborted ? error : readable(error);
-        }
+        return guarded(async () => settle(await format.open(file, ctx)));
     }
 
     return { open, formatOf, sizeOf, ready };

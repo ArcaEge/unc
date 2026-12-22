@@ -54,6 +54,8 @@ A slow timeline can wait for `loadTimeline()`, as here. A document with several 
 return { kind: 'collection', entries: tabs.map((tab) => ({ path: tab.name, size: 0, encrypted: false, source: { kind: 'cloud', document, tab: tab.id } })) };
 ```
 
+Anything else on an entry or the collection is passed on as it is. Set `suggested` to one of the entries to say which comes first.
+
 ## The kit
 
 `unc/kit` has the pieces unc's formats are built from.

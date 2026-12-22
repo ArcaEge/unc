@@ -56,6 +56,18 @@ test('a plugin adds an extension, a kind of source, or replaces a reader', async
     assert.equal(found.suggested.path, 'a.own');
 });
 
+test('a plugin can give a document with parts of its own', async () => {
+    const tabs = { id: 'tabs', open: async ({ source }) => {
+        if (source.tab) return { ...(await unc.open(stlBox(MM), { name: 'a.stl' })), name: source.tab };
+        const entries = ['one', 'two'].map((tab) => ({ path: tab, size: 0, encrypted: false, source: { kind: 'tabs', tab } }));
+        return { kind: 'collection', entries, suggested: entries[1], link: 'there' };
+    } };
+    const found = await createUnc({ plugins: [tabs] }).open({ kind: 'tabs' });
+    assert.equal(found.link, 'there');
+    assert.equal(found.suggested, found.entries[1]);
+    assert.equal((await found.suggested.open()).name, 'two');
+});
+
 test('a plugin can load its timeline later', async () => {
     const slow = { id: 'slow', open: async () => ({ ...(await unc.open(stlBox(MM), { name: 'a.stl' })), timeline: null, loadTimeline: async () => [{ name: 'Fillet1', parameters: [] }] }) };
     const design = await createUnc({ plugins: [slow] }).open({ kind: 'slow' });

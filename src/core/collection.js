@@ -49,5 +49,7 @@ export function collection(answer, { formatOf, open }) {
             }, { name: entry.name, sibling: siblingOf(entry), ...options });
         };
     }
-    return { ...answer, entries, suggested: answer.suggested !== undefined ? answer.suggested : suggest(entries) };
+    // A format can say itself which of its entries comes first.
+    const suggested = answer.suggested === undefined ? suggest(entries) : entries[answer.entries.indexOf(answer.suggested)] ?? null;
+    return { ...answer, entries, suggested };
 }

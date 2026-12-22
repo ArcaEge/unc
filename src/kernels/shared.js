@@ -27,8 +27,8 @@ export function closestBetween(one, two) {
 // them: each { position, normal, index, faces: [[first, last]] }, placed by a
 // 3x4 matrix (or null). It has unindexed triangles with normals, where each
 // face starts, and the edges between faces, chained so each edge measures as
-// one curve. `edges: false` skips the edges (an assembly part doesn't draw
-// them), which is most of the work on a large mesh.
+// one curve. `edges: false` skips the edges, which is most of the work on a
+// large mesh.
 export function bodyFrom(meshes, matrix, { edges: withEdges = true } = {}) {
     const e = exportsOf();
     let size = 3 + (matrix ? 12 : 0);

@@ -115,13 +115,9 @@ export async function readSolidWorksAssembly(buffer, { part = null, status = () 
         }
         if (!colours) colours = faces.map(() => (marks[0] ? marks[0].rgb : null));
         const mesh = meshOf(faces, colours);
-        const body = paint(bodyFrom([mesh], matrix, { edges: false }), mesh.colours);
+        const body = paint(bodyFrom([mesh], matrix), mesh.colours);
         body.name = reference.swName;
         if (material) body.material = material;
-        // No edge lines: in an assembly, the edges of parts just inside
-        // another show through its surface as specks. Faces still measure.
-        body.edges = null;
-        body.edgeStarts = [];
         if (reference.swHidden === 'YES') body.hidden = true;
         component.bodies.push(body);
         drawn++;

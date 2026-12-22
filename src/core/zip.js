@@ -3,6 +3,7 @@
 import { decompress } from 'fzstd';
 import { ready } from '../kernels/module.js';
 import { unzstd } from '../kernels/zstd.js';
+import { unlzma } from './lzma.js';
 
 const utf8 = new TextDecoder();
 
@@ -108,6 +109,9 @@ function dosTime(date, time) {
     return `${year}-${pad(month)}-${pad(day)} ${pad(time >> 11)}:${pad((time >> 5) & 63)}`;
 }
 
+// What else a zip can be compressed with, for saying so.
+const OTHERS = { 9: 'Deflate64', 12: 'bzip2', 95: 'XZ', 98: 'PPMd' };
+
 // One entry's bytes, unpacked. Fusion compresses with Zstandard (method 93).
 export async function unzipEntry(entry) {
     if (entry.method === 0) return entry.raw;
@@ -121,5 +125,7 @@ export async function unzipEntry(entry) {
         const out = await ready().then(() => unzstd(entry.raw, entry.size)).catch(() => null);
         return out || decompress(entry.raw);
     }
-    throw new Error(`unsupported compression (${entry.method})`);
+    if (entry.method === 14) return unlzma(entry.raw, entry.size);
+    const name = OTHERS[entry.method];
+    throw new Error(`it's compressed in a way that can't be read here${name ? ` (${name})` : ''}, so unzip it first`);
 }

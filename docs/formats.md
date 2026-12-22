@@ -42,4 +42,4 @@ A DXF gives each layer's outlines as a sketch. G-code gives the path the nozzle 
 
 ## Zip: `.zip`
 
-A collection of the files in it. A zip inside it opens like a folder, one level deep and up to 256 MB, and the files macOS and Windows add are left out.
+A collection of the files in it. A zip inside it opens like a folder, one level deep and up to 256 MB, and the files macOS and Windows add are left out. Entries can be packed with Deflate, Zstandard or LZMA, or not at all.

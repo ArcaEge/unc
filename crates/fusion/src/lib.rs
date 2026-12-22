@@ -907,7 +907,11 @@ impl Sab {
         };
         let du = next()?;
         let dv = next()?;
-        for _ in 0..4 {
+        // How each way closes and where it pinches. A rational surface ("nurbs")
+        // says first which way its weights vary, which puts everything after
+        // it one along; its first knot shows whether it does.
+        let first_knot = self.tok(rec, at + 9).is_some_and(|(t, _)| t.tag == D);
+        for _ in 0..if rational && !first_knot { 5 } else { 4 } {
             next()?;
         }
         let nu = next()?;
@@ -1635,4 +1639,56 @@ pub struct Body {
     /// Which of the finished model's bodies it is (-1 for none; NaN when
     /// reading the design as saved).
     pub finished: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat square as a B-spline surface, in a file of one record.
+    fn square(name: &str, varies: Option<&str>) -> Vec<f64> {
+        let mut bytes = b"ASM BinaryFile8".to_vec();
+        bytes.extend([0; 32]);
+        let word = |bytes: &mut Vec<u8>, s: &str| {
+            bytes.extend([0x0d, s.len() as u8]);
+            bytes.extend(s.as_bytes());
+        };
+        let whole = |bytes: &mut Vec<u8>, n: i64| {
+            bytes.push(0x04);
+            bytes.extend(n.to_le_bytes());
+        };
+        let real = |bytes: &mut Vec<u8>, x: f64| {
+            bytes.push(0x06);
+            bytes.extend(x.to_le_bytes());
+        };
+        word(&mut bytes, name);
+        [1, 1].iter().for_each(|&n| whole(&mut bytes, n));
+        varies.iter().for_each(|s| word(&mut bytes, s));
+        [0, 0, 0, 0, 2, 2].iter().for_each(|&n| whole(&mut bytes, n));
+        for _ in 0..2 {
+            for knot in [0.0, 1.0] {
+                real(&mut bytes, knot);
+                whole(&mut bytes, 1);
+            }
+        }
+        for (x, y) in [(0.0, 0.0), (3.0, 0.0), (0.0, 2.0), (3.0, 2.0)] {
+            [x, y, 5.0].iter().for_each(|&c| real(&mut bytes, c));
+            if name == "nurbs" {
+                real(&mut bytes, 1.0);
+            }
+        }
+        bytes.push(0x11);
+        let Ok(numbers) = read(&bytes).unwrap().read_spline_surface(&Rec::Real(0, 0), 0) else { panic!("not read") };
+        numbers
+    }
+
+    #[test]
+    fn a_rational_surface_is_read_past_which_way_its_weights_vary() {
+        let plain = square("nubs", None);
+        assert_eq!(plain[..11], [1.0, 1.0, 4.0, 0.0, 0.0, 1.0, 1.0, 4.0, 0.0, 0.0, 1.0]);
+        assert_eq!(plain.len(), 14 + 4 * 5);
+        for varies in [None, Some("u"), Some("v"), Some("both")] {
+            assert_eq!(square("nurbs", varies), plain);
+        }
+    }
 }

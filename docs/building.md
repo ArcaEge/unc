@@ -37,5 +37,8 @@ npm can only trust a workflow for a package that exists, so the first version ne
 1. On npmjs.com, make a granular access token with "Bypass two-factor authentication" ticked, "Read and write (publish and stage)" on all packages, and a short expiry. npm stops accepting these for publishing in January 2027.
 2. Save it in this repository as an Actions secret named `NPM_TOKEN`.
 3. Push the `v0.1.0` tag.
-4. In the package's settings on npmjs.com, add a trusted publisher: GitHub Actions, user `ArcaEge`, repository `unc`, workflow `release.yml`, no environment, with `npm publish` allowed.
-5. Delete the secret and the token.
+4. Once it is on npm, delete the secret and the token.
+
+### Before the second version
+
+In the package's settings on npmjs.com, add a trusted publisher: GitHub Actions, user `ArcaEge`, repository `unc`, workflow `release.yml`, no environment, with `npm publish` allowed. Do this within two days of pushing the next tag, because npm drops a new trusted publisher that hasn't published anything by then. After that first use it stays.

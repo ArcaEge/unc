@@ -1,0 +1,76 @@
+// unc.open: sources, archives, plugins, progress and calling it off.
+
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import test from 'node:test';
+import { createUnc } from '../src/index.js';
+import { mtl, objBox, stlBox, zipOf } from './files.js';
+
+const MM = [10, 20, 30];
+const unc = createUnc();
+
+test('an address is downloaded, with progress', async (t) => {
+    const bytes = stlBox(MM);
+    const server = createServer((request, response) => {
+        if (request.url.startsWith('/gone')) { response.writeHead(404).end(); return; }
+        response.writeHead(200, { 'Content-Length': bytes.length }).end(bytes);
+    });
+    await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const events = [];
+    const design = await unc.open(`${base}/files/my%20box.stl?v=2`, { onProgress: (event) => events.push(event) });
+    assert.equal(design.name, 'my box');
+    assert.deepEqual(events[0], { stage: 'downloading', received: 0, total: bytes.length });
+    assert.deepEqual(events.at(-1), { stage: 'reading' });
+    assert.equal(await unc.sizeOf(`${base}/a.stl`), bytes.length);
+    await assert.rejects(unc.open(`${base}/gone.stl`), { message: "the file couldn't be fetched (404)" });
+});
+
+test('an archive lists its files, suggests one and finds the ones beside it', async () => {
+    const archive = zipOf({ 'job/box.obj': objBox(MM, 'paint.mtl'), 'job/Paint.mtl': mtl(), 'notes.txt': new Uint8Array(3), '__MACOSX/._box.obj': new Uint8Array(3) });
+    const found = await unc.open(archive, { name: 'job.zip' });
+    assert.equal(found.kind, 'collection');
+    assert.deepEqual(found.entries.map((entry) => [entry.path, entry.format?.id ?? null]), [['job/box.obj', 'obj'], ['job/Paint.mtl', null], ['notes.txt', null]]);
+    assert.equal(found.suggested.path, 'job/box.obj');
+    const design = await found.suggested.open();
+    assert.deepEqual(design.components[0].bodies[0].color, [1, 0, 0]);
+});
+
+test('an archive inside an archive opens like a folder', async () => {
+    const found = await unc.open(zipOf({ 'all.zip': zipOf({ 'a.stl': stlBox(MM) }), 'b.stl': stlBox(MM) }), { name: 'x.zip' });
+    assert.deepEqual(found.entries.map((entry) => entry.path), ['all.zip/a.stl', 'b.stl']);
+    assert.equal(found.suggested, null);
+});
+
+test('a plugin adds an extension, a kind of source, or replaces a reader', async () => {
+    const box = async (name) => ({ ...(await unc.open(stlBox(MM), { name: 'box.stl' })), name });
+    const cloud = { id: 'cloud', open: async ({ source }) => box(source.document) };
+    const own = { id: 'own', extensions: { '.own': { label: 'Own', tier: 'native' }, '.stl': { label: 'Mine', tier: 'mesh' } }, open: async ({ name }) => box(`own ${name}`) };
+    const extended = createUnc({ plugins: [cloud, own] });
+    assert.equal((await extended.open({ kind: 'cloud', document: 'd1' })).name, 'd1');
+    assert.equal((await extended.open(new Uint8Array(1), { name: 'x.own' })).name, 'own x.own');
+    assert.equal(extended.formatOf('x.STL').label, 'Mine');
+    assert.equal(unc.formatOf('x.stl').label, 'STL');
+    const found = await extended.open(zipOf({ 'a.own': new Uint8Array(1), 'b.step': new Uint8Array(1) }), { name: 'x.zip' });
+    assert.equal(found.suggested.path, 'a.own');
+});
+
+test('a plugin can load its timeline later', async () => {
+    const slow = { id: 'slow', open: async () => ({ ...(await unc.open(stlBox(MM), { name: 'a.stl' })), timeline: null, loadTimeline: async () => [{ name: 'Fillet1', parameters: [] }] }) };
+    const design = await createUnc({ plugins: [slow] }).open({ kind: 'slow' });
+    assert.equal(design.timeline, null);
+    const [step] = await design.loadTimeline();
+    assert.equal(step.kind, 'fillet');
+    assert.equal(step.title, 'Fillet');
+});
+
+test('an opening can be called off', async () => {
+    const stop = new AbortController();
+    stop.abort();
+    await assert.rejects(unc.open(stlBox(MM), { name: 'a.stl', signal: stop.signal }), { name: 'AbortError' });
+});
+
+test('a file nothing reads says so', async () => {
+    await assert.rejects(unc.open(new Uint8Array(4), { name: 'a.docx' }), { message: "it isn't a kind of file this preview can read" });
+});

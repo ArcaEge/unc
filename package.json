@@ -1,0 +1,29 @@
+{
+  "name": "unc",
+  "version": "0.1.0",
+  "description": "UNified CAD file parsing library: give it a CAD file, get back meshes, the assembly, the timeline and measurements",
+  "license": "GPL-3.0-only",
+  "repository": "github:ArcaEge/unc",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./types/index.d.ts", "default": "./src/index.js" },
+    "./kit": { "types": "./types/kit.d.ts", "default": "./src/kit.js" },
+    "./package.json": "./package.json"
+  },
+  "types": "./types/index.d.ts",
+  "files": ["src", "types", "docs", "NOTICES.md"],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node scripts/check.mjs && node --test test/*.test.js",
+    "snapshot": "node scripts/snapshot.mjs",
+    "prepack": "node scripts/check.mjs"
+  },
+  "dependencies": { "fzstd": "0.1.1" },
+  "bundleDependencies": ["fzstd"],
+  "peerDependencies": { "three": ">=0.164.0" },
+  "peerDependenciesMeta": { "three": { "optional": true } },
+  "devDependencies": { "occt-import-js": "0.0.23", "three": "0.164.1" },
+  "engines": { "node": ">=20" }
+}

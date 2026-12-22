@@ -1,0 +1,241 @@
+// What unc gives and takes. Lengths are centimetres unless said otherwise,
+// matrices are 16 numbers in column order.
+
+export type Vector = [number, number, number];
+
+/** What is going on while a file opens. */
+export type Progress =
+    | { stage: 'downloading'; received: number; /** 0 where the server doesn't say. */ total: number }
+    | { stage: 'unpacking'; name?: string; what?: 'parts' }
+    | { stage: 'reading'; what?: 'assembly' }
+    | { stage: 'placing'; name: string }
+    | { stage: 'meshing'; name: string; done: number; total: number };
+
+export type Tier = 'native' | 'assembly' | 'exchange' | 'mesh' | 'secondary' | 'picture' | 'collection';
+export interface FormatInfo { id: string; extension: string; label: string; tier: Tier }
+
+export interface OpenOptions {
+    onProgress?(event: Progress): void;
+    signal?: AbortSignal;
+    /** The file's name, where the source doesn't give it. */
+    name?: string;
+    /** A format's id, where the name doesn't say. */
+    format?: string;
+    /** The bytes of another file beside this one, or null. */
+    sibling?(name: string): Promise<ArrayBuffer | null>;
+}
+export type Source = string | URL | Blob | ArrayBuffer | ArrayBufferView | { kind: string; [key: string]: unknown };
+
+export interface Unc {
+    open(source: Source, options?: OpenOptions): Promise<Design | Collection | Picture>;
+    /** What reads a file of this name, or null. */
+    formatOf(name: string): FormatInfo | null;
+    /** A file's size without fetching it, or 0 where the server doesn't say. */
+    sizeOf(url: string): Promise<number>;
+    /** Loads the WebAssembly module ahead of time. */
+    ready(): Promise<void>;
+}
+export interface UncOptions { plugins?: Format[]; occtBase?: string; mesher?(): Mesher }
+export function createUnc(options?: UncOptions): Unc;
+export function ready(): Promise<void>;
+export const formats: Format[];
+
+// ---------- what opening gives ----------
+
+export interface Picture { kind: 'picture'; picture: Blob | null }
+
+export interface Collection { kind: 'collection'; entries: Entry[]; /** The one to show first, or null. */ suggested: Entry | null }
+export interface Entry {
+    path: string;
+    name: string;
+    size: number;
+    encrypted: boolean;
+    /** Null where unc has no reader for it. */
+    format: FormatInfo | null;
+    bytes?(): Promise<Uint8Array>;
+    open(options?: OpenOptions): Promise<Design | Collection | Picture>;
+}
+
+export interface Design {
+    kind: 'design';
+    name: string | null;
+    rootName: string | null;
+    /** The first is the root. Null when the file has nothing to draw. */
+    components: Component[] | null;
+    /** Null where loadTimeline() fetches it. */
+    timeline: Step[] | null;
+    upAxis: 'x' | 'y' | 'z';
+    /** The unit its measurements are shown in. */
+    unit: string;
+    /** Bodies the file names but holds no shape for. */
+    hiddenBodies: string[];
+    /** Designs it refers to that aren't in the file. */
+    references: string[];
+    /** What the file says about itself, as [label, value]. */
+    details?: [string, string][];
+    summary?: string | null;
+    /** The picture saved with it, a PNG. */
+    picture?: Uint8Array | null;
+    /** g/cm³. */
+    material?: { kind?: string; density?: number } | null;
+    joints?: Joint[];
+    grounded?: number[];
+    relations?: { type: string; first: number; second: number; ratio?: number }[];
+    /** The design after its first `count` steps. */
+    rollback?(count: number): Promise<Rollback>;
+    /** Whether rollback is quick enough to follow a drag. */
+    rollbackLive?: boolean;
+    loadTimeline?(): Promise<Step[] | { steps: Step[]; sketches?: unknown[]; planes?: unknown[]; sketchesFailed?: boolean }>;
+    /** What each face is, for formats that read it separately. */
+    exactFaces?: (() => Promise<unknown>) | null;
+    /** How its parts may move; null when it has no joints. */
+    mechanism(options?: { centre?(components: number[]): Vector; size?: number }): Mechanism | null;
+    /** Volume, area and mass of some of its bodies together. */
+    properties(bodies: Body[], mass?: (body: Body) => Mass): Properties;
+    /** Stops what was kept running for it. */
+    dispose?(): void;
+}
+export interface Rollback {
+    /** Null means as finished (`note` says why, if there is a reason). */
+    bodies: { component: number; body: Body }[] | null;
+    /** Whether a finished body is replaced by the ones above. */
+    replaces?(body: Body): boolean;
+    note?: string | null;
+}
+export interface Component {
+    name: string | null;
+    bodies: Body[];
+    sketches: Sketch[];
+    hidden: string[];
+    planes?: { name: string; fill: Float32Array; outline: Float32Array }[];
+    parent?: number | null;
+}
+export interface Body {
+    name: string | null;
+    /** Unindexed, 9 numbers a triangle, already placed. */
+    triangles: Float32Array;
+    normals: Float32Array | null;
+    /** The first triangle of each face. */
+    faceStarts: ArrayLike<number>;
+    /** Line segments, 6 numbers each. */
+    edges: Float32Array | null;
+    /** The first segment of each edge. */
+    edgeStarts?: ArrayLike<number>;
+    /** RGB, 0 to 1. */
+    color?: Vector | number[];
+    /** RGB for each corner. */
+    colors?: Float32Array;
+    hidden?: boolean;
+    /** The program's own, in cm³ and cm². */
+    volume?: number;
+    area?: number;
+    density?: number;
+    material?: string;
+}
+export interface Sketch { name: string | null; lines: Float32Array | null; lineStarts?: ArrayLike<number> }
+export interface Step {
+    name: string;
+    kind: string;
+    title: string;
+    settings: [string, string][];
+    parameters: { name: string; role: string; label: string; expression: string }[];
+    sketch?: boolean;
+}
+export interface Joint {
+    type: 'fastened' | 'revolute' | 'slider' | 'cylindrical' | 'pinSlot' | 'planar' | 'ball' | string;
+    name?: string;
+    label?: string;
+    /** Component indexes; null is the ground. */
+    a: number | null;
+    b: number | null;
+    origin: Vector;
+    z: Vector;
+    x: Vector;
+}
+
+// ---------- moving an assembly ----------
+
+export interface Cluster { index: number; components: number[]; locked: boolean }
+export type Motion =
+    | { locked: true; label?: string }
+    | { free: true; label: string }
+    | { move: Vector; turn: Vector; label: string; name?: string; frame: number[] };
+export interface Mechanism {
+    clusters: Cluster[];
+    clusterOf(component: number): Cluster | null;
+    movers(cluster: Cluster): number[];
+    solves(cluster: Cluster): boolean;
+    motion(cluster: Cluster, options?: { solved?: boolean }): Motion | null;
+    drag(poses: number[][], index: number, goal: { local: Vector; point: Vector; turn: number[] | null }): number[][];
+    reset(): void;
+}
+
+// ---------- measuring ----------
+
+export interface Mass { volume: number; centroid: Vector; closed: boolean }
+export interface Properties {
+    volume: number;
+    area: number;
+    grams: number | null;
+    density: number | null;
+    closed: boolean;
+    exact: boolean;
+    size: Vector | null;
+}
+export type Segment = [Vector, Vector];
+export type Curve =
+    | { type: 'Line'; length: number; direction: Vector }
+    | { type: 'Circle'; length: number; radius: number; center: Vector }
+    | { type: 'Arc'; length: number; radius: number; center: Vector; angle: number }
+    | { type: 'Curve'; length: number };
+export interface Face { area: number; centre: Vector; /** Null where it isn't flat. */ normal: Vector | null }
+export interface Pick {
+    segments: Segment[];
+    triangles?: [Vector, Vector, Vector][];
+    type?: string;
+    point?: Vector;
+    center?: Vector;
+    direction?: Vector;
+    normal?: Vector | null;
+    centre?: Vector;
+    surface?: { kind: string; point?: Vector; axis?: Vector; normal?: Vector } | null;
+}
+export interface Between {
+    gap: number;
+    pair: [Vector, Vector];
+    delta: Vector;
+    axisToAxis: number | null;
+    axisToPlane: number | null;
+    planeToPlane: number | null;
+    /** Radians. */
+    angle: number | null;
+    centreToCentre: number | null;
+}
+export namespace measure {
+    function describeCurve(segments: Segment[]): Curve;
+    function describeFace(triangles: [Vector, Vector, Vector][]): Face | null;
+    function between(one: Pick, two: Pick): Between;
+    function planeThrough(values: ArrayLike<number>): { point: Vector; normal: Vector } | null;
+    function massOf(triangles: Float32Array): Mass;
+    function surfaceArea(triangles: Float32Array): number;
+    function properties(design: Design, bodies: Body[], mass?: (body: Body) => Mass): Properties;
+}
+/** Runs work(key) one at a time, keeps the answers, and drops all but the newest waiting ask. */
+export function newestOnly<K, T>(work: (key: K) => Promise<T>): (key: K) => Promise<T>;
+
+// ---------- plugins ----------
+
+export interface Mesher { mesh(bytes: Uint8Array, format?: 'brep' | 'step' | 'iges'): Promise<any>; stop(): void }
+export interface Context {
+    progress(event: Progress): void;
+    signal?: AbortSignal;
+    sibling(name: string): Promise<ArrayBuffer | null>;
+    read(formatId: string, source: { buffer: ArrayBuffer; name?: string; extension?: string }): Promise<any>;
+    mesher(): Mesher;
+}
+export interface Format {
+    id: string;
+    extensions?: Record<string, { label: string; tier: Tier }>;
+    /** `source` for { kind } sources, else the file. */
+    open(file: { buffer?: ArrayBuffer; name?: string; extension?: string; source?: any }, context: Context): Promise<any>;
+}

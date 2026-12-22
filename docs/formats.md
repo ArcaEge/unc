@@ -1,0 +1,45 @@
+# The file types
+
+Each has its own folder in `src/formats/`, and the comments there say how the format is laid out.
+
+## Fusion: `.f3d`, `.f3z`
+
+A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved, for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed.
+
+Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`).
+
+## FreeCAD: `.FCStd`
+
+A zip of XML and exact shapes in OpenCascade's text form, meshed by OpenCascade. Features have their properties, rollback uses the shape each feature saved, and the Assembly workbench's joints are read. Links to other documents are followed when those are beside it.
+
+Not read: shapes saved in binary form, and hidden shapes too large to mesh in reasonable time.
+
+## SolidWorks: `.SLDPRT`, `.SLDASM`, `.SLDDRW`
+
+Parts have the meshes SolidWorks draws with, a list of features with dimensions, and a Parasolid history (`crates/parasolid`) that rollback uses. Assemblies keep a copy of each part's mesh, with positions and mates. Drawings only have a saved picture.
+
+Not read: files from SolidWorks 2014 or older, and what a feature's dialog holds beyond names and dimensions. Appearance colours are approximate, since the files name an appearance without giving its colour.
+
+## STEP, IGES, BREP: `.step` `.stp` `.igs` `.iges` `.brep` `.brp`
+
+Meshed by OpenCascade, with STEP's names, colours and assembly tree. There is no history in these.
+
+## STL: `.stl`
+
+Text or binary. Faces and edges are found from the triangles, up to 400,000 of them. Taken as millimetres, as slicers do.
+
+## 3MF: `.3mf`
+
+Meshes with their colours, plates, and what the slicer saved about the print. A sliced file with only G-code inside is shown as its toolpath.
+
+## OBJ, PLY, glTF: `.obj` `.ply` `.glb`
+
+Meshes with colours. An OBJ takes its colours from the `.mtl` beside it. A `.glb` goes through three.js's own loader, so it needs `three`.
+
+## DXF, G-code: `.dxf` `.gcode`
+
+A DXF gives each layer's outlines as a sketch. G-code gives the path the nozzle prints and the slicer's notes about it.
+
+## Zip: `.zip`
+
+A collection of the files in it. A zip inside it opens like a folder, one level deep and up to 256 MB, and the files macOS and Windows add are left out.

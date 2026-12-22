@@ -1,0 +1,113 @@
+# Using unc
+
+```js
+import { createUnc, measure } from 'unc';
+
+const unc = createUnc();
+const design = await unc.open(url, { onProgress, signal });
+```
+
+[types/index.d.ts](../types/index.d.ts) lists every field. This page explains the ones that matter.
+
+## Opening
+
+`unc.open(source, options)` takes an address, a `Blob` or `File`, a buffer, or `{ kind: 'plugin id', ... }` for a plugin that reads something other than files.
+
+| Option | |
+| --- | --- |
+| `onProgress(event)` | what is going on, for a status line |
+| `signal` | an `AbortSignal` that calls the opening off |
+| `name` | the file's name, when the source doesn't give it (its ending picks the reader) |
+| `format` | a format's id, when the name doesn't say |
+| `sibling(name)` | gives the bytes of a file beside this one, or `null`: an assembly's parts, an OBJ's colours |
+
+It answers with one of three things, told apart by `kind`:
+
+- `'design'`: something to draw.
+- `'collection'`: several things to choose from, such as a zip's files. Each entry has `path`, `size`, `encrypted`, `format` (`null` when unc can't read it), `bytes()` and `open(options)`. `suggested` is the one worth showing first, or `null`.
+- `'picture'`: only a picture (a SolidWorks drawing), as a `Blob`.
+
+### Progress
+
+`stage` is `downloading` (with `received` and `total`), `unpacking`, `reading`, `placing` (with `name`) or `meshing` (with `name`, `done` and `total`). unc gives facts and leaves the wording to you.
+
+### Errors
+
+A failed opening rejects with an `Error` whose message finishes a sentence like "Couldn't preview this file: …". When a file trips a reader up, the reader's own error is on `cause` and in the console.
+
+## Setting up
+
+```js
+createUnc({ plugins: [], occtBase: 'https://example.com/occt/', mesher })
+```
+
+FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetched when the first one is opened, from jsDelivr unless `occtBase` names a folder with `occt-import-js.js` and `occt-import-js.wasm` in it.
+
+In Node there is no such worker, so pass a `mesher`: [test/occt.js](../test/occt.js) is one.
+
+### In a page with no bundler
+
+unc is plain ES modules and works as it is, served from your own site (its workers have to be same-origin). It needs an import map:
+
+```html
+<script type="importmap">
+{ "imports": {
+    "unc": "/static/unc/index.js",
+    "unc/kit": "/static/unc/kit.js",
+    "fzstd": "https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs",
+    "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
+} }
+</script>
+```
+
+`/static/unc/` is the package's `src` folder. `three` is only for `.glb` files, and `fzstd` is also inside the package. `.wasm` files should be served as `application/wasm`.
+
+## A design
+
+Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/cm³, angles in radians. Matrices are 16 numbers in column order, as three.js keeps them. Colours are RGB from 0 to 1.
+
+- `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies saved hidden with no shape). Positions are already applied, so everything draws where it is.
+- A body's `triangles` are unindexed, nine numbers each, with `normals` to match. `faceStarts` is the first triangle of each face, `edges` the outlines as line segments and `edgeStarts` the first segment of each edge.
+- `color` is one colour for the body; `colors`, where there is one, a colour for every corner.
+- A sketch's `lines` are segments, with `lineStarts` as for edges.
+- `timeline`: the steps, each with `name`, `kind` (`extrude`, `fillet`, …, for picking an icon), `title`, `settings` as label and value, and `parameters` with `label` and `expression`.
+- `upAxis`, `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.
+
+Call `design.dispose()` when it has one and you are done with the design. It stops workers kept for rolling back.
+
+### Rolling back
+
+`design.rollback(count)`, where a design has it, gives the design after its first `count` steps:
+
+```js
+const { bodies, replaces, note } = await design.rollback(4);
+```
+
+`bodies` are the ones to draw, each `{ component, body }`; `replaces(body)` says whether a finished body gives way to them. `bodies: null` means it looks as it does finished, and `note` says so when that is because the file skips the step. `design.rollbackLive` says it is quick enough to follow a slider. `newestOnly` helps when it isn't.
+
+### Moving an assembly
+
+`design.mechanism()` gives an assembly's moving parts, or `null` when it has no joints. Components fastened together are one *cluster*.
+
+```js
+const mechanism = design.mechanism();
+const cluster = mechanism.clusterOf(componentIndex);
+const motion = mechanism.motion(cluster);     // what its joint allows
+poses = mechanism.drag(poses, cluster.index, { local, point, turn: null });
+```
+
+A pose is a matrix from where a cluster was drawn to where it is now; they start as identities, one for each of `mechanism.clusters`. `drag` takes the point that was grabbed (`local`, in drawn coordinates) and where it should go, and gives new poses that keep every joint together. `solves(cluster)` is false when so many parts move that this would be too slow for a pointer.
+
+### Measuring
+
+`design.properties(bodies)` gives the volume, area, mass and size of some bodies together. `closed` is false when one has holes, so its volume means nothing, and `exact` is true when the numbers are the CAD program's own.
+
+`measure` works on what a person picks:
+
+- `describeCurve(segments)`: a line, circle, arc or curve, with its length and radius
+- `describeFace(triangles)`: its area, middle, and normal if it is flat
+- `between(one, two)`: the gap, where it is, the angle, and the distance between axes and planes
+- `planeThrough(points)`, `massOf(triangles)`, `surfaceArea(triangles)`
+
+These need the WebAssembly module, which is loaded once any design has opened. `await unc.ready()` loads it sooner.

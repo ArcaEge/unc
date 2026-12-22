@@ -4,3 +4,48 @@
 > this is entirely vibecoded, do with that what you will. no promises on quality, I just needed a quick tool
 
 UNified CAD file parsing library
+
+Give it a CAD file and it gives back what is in it, ready to draw: meshes, the assembly and its joints, sketches, the timeline (with rollback) and measurements. It runs in the browser and in Node, and draws nothing itself.
+
+```js
+import { createUnc } from 'unc';
+
+const unc = createUnc();
+const design = await unc.open('/files/bracket.f3d', { onProgress: console.log });
+
+for (const component of design.components) {
+    for (const body of component.bodies) draw(body.triangles, body.normals, body.color);
+}
+```
+
+| Files | What comes out |
+| --- | --- |
+| Fusion `.f3d` `.f3z` | bodies, components, sketches, timeline, rollback |
+| FreeCAD `.FCStd` | bodies, sketches, features, rollback, joints |
+| SolidWorks `.SLDPRT` `.SLDASM` `.SLDDRW` | bodies, assemblies, mates, features, rollback; a drawing's saved picture |
+| STEP, IGES, BREP | bodies and the assembly tree |
+| STL, 3MF, OBJ, PLY, glTF `.glb` | meshes, with colours where there are any |
+| DXF, G-code | outlines and toolpaths |
+| `.zip` | the files in it, each opened by its own reader |
+
+Every kind of file is a plugin in its own folder, and you can add your own.
+
+## Install
+
+unc isn't on npm (the `unc` there is something else). Install the package from a [release](https://github.com/ArcaEge/unc/releases):
+
+```sh
+npm install https://github.com/ArcaEge/unc/releases/download/v0.1.0/unc-0.1.0.tgz
+```
+
+## Docs
+
+- [Using unc](docs/using-unc.md): opening files and what a design holds
+- [Writing a plugin](docs/plugins.md): adding a kind of file
+- [The file types](docs/formats.md): what is read from each, and what isn't
+- [How it fits together](docs/architecture.md)
+- [Building and releasing](docs/building.md)
+
+## Licence
+
+GPL-3.0. [NOTICES.md](NOTICES.md) lists the parts that came from elsewhere.

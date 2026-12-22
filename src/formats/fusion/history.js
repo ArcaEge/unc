@@ -217,11 +217,18 @@ function facesPainted(brep, triangles, faceColour, colour) {
     return colors;
 }
 
-// A body's one colour: its own, or the colour most of its faces have.
+// A body's one colour: its own, or the colour most of its faces have. Every
+// step asks for the finished bodies', so what was counted is kept.
+const mostly = new WeakMap();
 function colorOf(body) {
     if (body.color) return body.color;
     const colors = body.colors;
     if (!colors?.length) return null;
+    if (!mostly.has(colors)) mostly.set(colors, mostCommon(colors));
+    return [...mostly.get(colors)];
+}
+
+function mostCommon(colors) {
     const counts = new Map();
     let best = null;
     for (let k = 0; k < colors.length; k += 3) {

@@ -25,6 +25,9 @@ import { childOf, childrenOf, descend, flag, link, linkSubs, links, parseXml, pl
 
 const utf8 = new TextDecoder();
 
+// How many shapes are handed to the mesher at a time.
+const AHEAD = 8;
+
 // `sibling(name)`, where given, fetches another file beside this one (in the
 // same archive), so links into other documents (Assembly4's parts, say) can
 // be drawn; `depth` keeps that from going round in circles.
@@ -204,8 +207,9 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
     }
 
     // Shapes several links share are meshed once. The next few shapes are
-    // handed to the mesher ahead, so it never waits on one being unpacked,
-    // without unpacking a big document all at once.
+    // handed to the mesher ahead, so it can mesh some side by side and never
+    // waits on one being unpacked, without unpacking a big document all at
+    // once.
     const cache = new Map();
     const failures = [];
     let ahead = 0;
@@ -222,7 +226,7 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
         const { object, file, source, matrix, component, visible } = meshed[k];
         let meshes;
         try {
-            startUpTo(k + 3);
+            startUpTo(k + AHEAD);
             status({ stage: 'meshing', name: object.label, done: k + 1, total: meshed.length });
             meshes = await cache.get(file);
         } catch (error) {
@@ -479,17 +483,23 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
         const drawn = [...last].filter(([owner]) => !used.has(owner)).map(([owner, name]) => ({ owner, name }))
             .concat(free.filter((name) => !used.has(name)).map((name) => ({ owner: name, name })));
         const bodies = [];
-        for (const { owner, name } of drawn) {
+        const meshOf = (name) => {
             const file = hasShape(objects.get(name));
-            if (!file.endsWith('.brp')) continue;
+            if (!file.endsWith('.brp')) return null;
             if (!rolled.has(file)) {
                 const job = read(file).then((bytes) => meshWith(bytes));
                 // A failed mesh is tried again next time.
                 job.catch(() => rolled.delete(file));
                 rolled.set(file, job);
             }
+            return rolled.get(file);
+        };
+        const jobs = [];
+        for (const [k, { owner, name }] of drawn.entries()) {
+            while (jobs.length < Math.min(k + AHEAD, drawn.length)) jobs.push(meshOf(drawn[jobs.length].name));
+            if (!jobs[k]) continue;
             let meshes;
-            try { meshes = await rolled.get(file); } catch { continue; }
+            try { meshes = await jobs[k]; } catch { continue; }
             if (!meshes.length || !meshes.some((m) => m.index.length)) continue;
             const component = componentFor(owner);
             const body = bodyFrom(meshes, toCm(partMatrix(component.part)));

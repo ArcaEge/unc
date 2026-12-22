@@ -38,10 +38,16 @@ A zip gives a collection, and each entry goes through the same steps when it is 
 
 ## Rust
 
-JavaScript reads the containers and the text; Rust does the arithmetic on exact shapes, where there is a lot of it. The two pass flat lists of numbers through the module's memory: `src/kernels/shared.js` with `crates/wasm/src/shared.rs`, `fusion.js` with `fusion.rs`, `parasolid.js` with `parasolid.rs`. Change both sides of a pair together.
+JavaScript reads the containers and the text; Rust does the arithmetic on exact shapes, where there is a lot of it, and unpacks Zstandard. The two pass flat lists of numbers through the module's memory: `src/kernels/shared.js` with `crates/wasm/src/shared.rs`, `fusion.js` with `fusion.rs`, `parasolid.js` with `parasolid.rs`, `zstd.js` with `zstd.rs`. Change both sides of a pair together.
 
 The module takes `sin`, `cos` and the rest from JavaScript, and the code keeps its sums in a fixed order, so the same file gives the same triangles everywhere, to the last bit. That is what makes it possible to check a change by comparing results.
 
 ## Workers
 
 Fusion's and SolidWorks' histories are read in a worker each, since one state can take seconds. `core/worker-client.js` is the page's side of it. Where there are no workers (Node), the same code runs in place.
+
+OpenCascade has a worker too, and up to two more while big FreeCAD shapes wait for it (`occt/mesher.js`), as far as the device has cores and memory for them. The first worker compiles OpenCascade and hands it to the others, so it is fetched once.
+
+## What is kept
+
+Rolling a Fusion design back meshes only the faces a step changed. The rest come from the faces meshed for other steps, up to 128 MB of them for all open files, the least recently used going first (`crates/fusion/src/kept.rs`). A face is looked up by everything its mesh is made from, so a kept one is always the one that would have been made. Anything new that meshing a Fusion face depends on has to go into `face_key`.

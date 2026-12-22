@@ -5,17 +5,43 @@
 
 // The worker's script. Built from text, since a worker's script must be
 // same-origin and occt-import-js usually comes from a CDN: `base` is the
-// folder holding occt-import-js.js and .wasm.
+// folder holding occt-import-js.js and .wasm. The worker is first sent the
+// compiled WebAssembly if another already has it; the first compiles it and
+// passes it on, so it is fetched once however many workers there are.
 const script = (base) => `
     importScripts(${JSON.stringify(`${base}occt-import-js.js`)});
-    const ready = occtimportjs({ locateFile: (name) => ${JSON.stringify(base)} + name });
+    const locateFile = (name) => ${JSON.stringify(base)} + name;
     const mesh = ${meshShape};
+    const withModule = (module) => new Promise((resolve, reject) => {
+        const instantiateWasm = (imports, done) => {
+            WebAssembly.instantiate(module, imports).then((instance) => done(instance, module), reject);
+            return {};
+        };
+        occtimportjs({ locateFile, instantiateWasm }).then(resolve, reject);
+    });
+    const load = async (given) => {
+        let module = null;
+        let occt = null;
+        try {
+            module = given || await WebAssembly.compileStreaming(fetch(locateFile('occt-import-js.wasm'), { credentials: 'same-origin' }));
+            occt = await withModule(module);
+        } catch {
+            // It then loads as it would by itself, or says why it can't.
+            occt = await occtimportjs({ locateFile });
+        }
+        loaded = true;
+        postMessage({ loaded, module });
+        return occt;
+    };
+    let loaded = false;
+    let ready = null;
     onmessage = async ({ data }) => {
+        if (!ready) { ready = load(data.module); ready.catch(() => {}); return; }
         try {
             const answer = mesh(await ready, data.bytes, data.format);
-            postMessage({ id: data.id, ...answer }, answer.meshes.flatMap((m) => [m.position.buffer, m.index.buffer, ...(m.normal ? [m.normal.buffer] : [])]));
+            postMessage(answer, answer.meshes.flatMap((m) => [m.position.buffer, m.index.buffer, ...(m.normal ? [m.normal.buffer] : [])]));
         } catch (error) {
-            postMessage({ id: data.id, error: String((error && error.message) || error) });
+            postMessage({ error: String((error && error.message) || error), useless: !loaded });
         }
     };`;
 
@@ -43,41 +69,93 @@ export function meshShape(occt, bytes, format) {
     };
 }
 
+// How many workers mesh at once at most: each has an OpenCascade of its own,
+// and a core is left for the page. A device short of memory gets one.
+function most() {
+    const { hardwareConcurrency: cores = 2, deviceMemory: memory = 8 } = globalThis.navigator || {};
+    return memory < 4 ? 1 : Math.max(1, Math.min(MOST, cores - 1));
+}
+const MOST = 3;
+
+// Another worker is started only for this many bytes of shapes or more that
+// wait for one. OpenCascade takes about a second for a megabyte, and a worker
+// a tenth of one to start.
+const PLENTY = 150000;
+
 // { mesh(bytes, format), stop() }: `mesh` answers with the shape's meshes and
-// their `root`.
+// their `root`. Shapes asked for together are meshed side by side.
 export function occtMesher(base) {
     const url = URL.createObjectURL(new Blob([script(base)], { type: 'text/javascript' }));
-    const worker = new Worker(url);
-    URL.revokeObjectURL(url);
-    const waiting = new Map();
-    let next = 0;
+    let workers = [];
+    let queue = [];
+    let limit = most();
+    // Whether the first worker has OpenCascade, which the others wait for,
+    // and its compiled WebAssembly to start them with.
+    let loaded = false;
+    let module = null;
     let broken = null;
     const fail = (error) => {
         broken = error;
-        for (const { reject } of waiting.values()) reject(error);
-        waiting.clear();
+        URL.revokeObjectURL(url);
+        const jobs = [...workers.map((one) => one.job).filter(Boolean), ...queue];
+        for (const { worker } of workers) worker.terminate();
+        workers = [];
+        queue = [];
+        for (const { reject } of jobs) reject(error);
     };
-    worker.onmessage = ({ data }) => {
-        const job = waiting.get(data.id);
-        waiting.delete(data.id);
-        if (!job) return;
-        if (data.error) job.reject(new Error(data.error));
-        else job.resolve(Object.assign(data.meshes, { root: data.root }));
+    // One worker too many only hands its job back; the last one's trouble is
+    // everyone's.
+    const drop = (one) => {
+        one.worker.terminate();
+        workers = workers.filter((other) => other !== one);
+        limit = workers.length;
+        if (one.job) queue.unshift(one.job);
+        share();
     };
-    // A script or WebAssembly file that won't load stops every job.
-    worker.onerror = (event) => { event.preventDefault(); fail(new Error("the shape reader couldn't load")); };
+    const start = () => {
+        const one = { worker: new Worker(url), job: null };
+        one.worker.onmessage = ({ data }) => {
+            if (data.loaded) { loaded = true; module ||= data.module; share(); return; }
+            if (data.useless && workers.length > 1) { drop(one); return; }
+            const { job } = one;
+            one.job = null;
+            share();
+            if (!job) return;
+            if (data.error) job.reject(new Error(data.error));
+            else job.resolve(Object.assign(data.meshes, { root: data.root }));
+        };
+        // A script or WebAssembly file that won't load stops every job.
+        one.worker.onerror = (event) => {
+            event.preventDefault();
+            if (workers.length > 1) drop(one); else fail(new Error("the shape reader couldn't load"));
+        };
+        one.worker.postMessage({ module });
+        workers.push(one);
+        return one;
+    };
+    // Gives each idle worker the next shape, and starts another worker while
+    // enough is left waiting.
+    const share = () => {
+        while (queue.length) {
+            const enough = () => queue.reduce((sum, job) => sum + job.bytes.length, 0) >= PLENTY;
+            const one = workers.find((other) => !other.job) || (loaded && workers.length < limit && enough() ? start() : null);
+            if (!one) return;
+            one.job = queue.shift();
+            const copy = one.job.bytes.slice().buffer;
+            one.worker.postMessage({ bytes: copy, format: one.job.format }, [copy]);
+        }
+    };
+    start();
     return {
         // `format` is 'brep' (FreeCAD's shapes), 'step' or 'iges'.
         mesh(bytes, format = 'brep') {
             if (broken) return Promise.reject(broken);
-            const id = next++;
-            const copy = bytes.slice().buffer;
             return new Promise((resolve, reject) => {
-                waiting.set(id, { resolve, reject });
-                worker.postMessage({ id, bytes: copy, format }, [copy]);
+                queue.push({ bytes, format, resolve, reject });
+                share();
             });
         },
         // Jobs still waiting fail, so nothing waits on them forever.
-        stop() { worker.terminate(); fail(new Error('the shape reader was stopped')); },
+        stop() { if (!broken) fail(new Error('the shape reader was stopped')); },
     };
 }

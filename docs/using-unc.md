@@ -75,7 +75,7 @@ A failed opening rejects with an `Error` whose message finishes a sentence like 
 createUnc({ plugins: [], occtBase: 'https://example.com/occt/', mesher })
 ```
 
-FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetched when the first one is opened, from jsDelivr unless `occtBase` names a folder with `occt-import-js.js` and `occt-import-js.wasm` in it.
+FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetched when the first one is opened, from jsDelivr unless `occtBase` names a folder with `occt-import-js.js` and `occt-import-js.wasm` in it. A document with several big shapes is meshed by up to three workers, which share one download.
 
 In Node there is no such worker, so pass a `mesher`: [test/occt.js](../test/occt.js) is one.
 

@@ -32,8 +32,9 @@ const forgetFile = new FinalizationRegistry((file) => closeSab(file));
 // kernel's own history in the file: a function of a state number that gives
 // that state's bodies (as readBrepBodies does, each also saying which of
 // the finished model's bodies it is, as `finished`), or null without a
-// history.
-export function readBrepHistory(bytes) {
+// history. Each state's bodies are kept unless `keep` is false, for a caller
+// that keeps them itself.
+export function readBrepHistory(bytes, { keep = true } = {}) {
     const file = openSab(bytes);
     const states = sabStates(file);
     if (!states || !states.length) {
@@ -42,6 +43,7 @@ export function readBrepHistory(bytes) {
     }
     const cache = new Map();
     const at = (number) => {
+        if (!keep) return sabBodies(file, number);
         if (!cache.has(number)) cache.set(number, sabBodies(file, number));
         return cache.get(number);
     };

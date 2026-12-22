@@ -6,6 +6,7 @@ You need Node 20 or later and Rust through [rustup](https://rustup.rs), which pi
 npm install
 npm run build     # crates/ -> src/kernels/unc.wasm
 npm test          # the layout checks, then the tests
+cargo test        # the Rust's own tests
 npm pack          # arcaege-unc-<version>.tgz
 ```
 

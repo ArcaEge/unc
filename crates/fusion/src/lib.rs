@@ -17,8 +17,11 @@
 
 use unc_geometry::faces::*;
 use unc_geometry::mesh::{self, Helix, Shape, Surface};
+mod kept;
+
 use unc_geometry::{jmax, jmin, truthy, V3};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::f64::consts::PI;
 
 #[link(wasm_import_module = "env")]
@@ -93,10 +96,13 @@ pub struct Sab {
     history: Option<History>,
     /// Spline surfaces made so far, by the token their spline starts at.
     splines: HashMap<u32, Option<SplineSurface>>,
+    /// The file's name among the faces kept (see kept.rs).
+    file: u32,
 }
 
 impl Drop for Sab {
     fn drop(&mut self) {
+        kept::forget(self.file);
         for s in self.splines.values().flatten() {
             unc_geometry::drop_surface(s.handle);
         }
@@ -273,6 +279,7 @@ pub fn read(bytes: &[u8]) -> Option<Sab> {
         body: Vec::new(),
         history: None,
         splines: HashMap::new(),
+        file: kept::name_file(),
     };
     sab.recs = sab.with_subtypes(&runs);
     sab.body = vec![0; sab.recs.len()];
@@ -493,6 +500,7 @@ impl Sab {
             }
         };
         let view = View { number };
+        kept::turn();
         let mut out = Vec::with_capacity(indices.len());
         for &index in &indices {
             let mut body = self.body_of(&view, index as f64)?;
@@ -1113,13 +1121,18 @@ impl Sab {
         Ok(loops)
     }
 
-    /// tessellateFace: the face's triangles and what it lies on.
-    fn tessellate_face(&mut self, view: &View, face: &Rec, edges: &mut EdgeCache) -> R<Option<(mesh::Piece, Describe)>> {
+    /// tessellateFace: the face's triangles, placed, and what it lies on.
+    /// A face of a history's state may be one meshed for another state.
+    fn tessellate_face(&mut self, view: &View, face: &Rec, edges: &mut EdgeCache, mv: &Option<Move>) -> R<kept::Face> {
         let fp = self.values(view, face, P);
         let surface_rec = self.rec(view, fp.get(6).copied());
         let loops = self.face_loops(view, face, edges)?;
         if loops.is_empty() {
             return Ok(None);
+        }
+        let key = view.number.map(|_| self.face_key(&surface_rec, mv, &loops));
+        if let Some(found) = key.as_ref().and_then(|key| kept::find(key)) {
+            return Ok(found);
         }
         let flat: Vec<V3> = loops.iter().flatten().copied().collect();
         let mut face = match surface_rec {
@@ -1137,7 +1150,43 @@ impl Sab {
             f.fit(&flat);
         }
         let piece = mesh::mesh_face(face.as_ref().map(|f| &f.surface), &loops).map_err(|_| Thrown)?;
-        Ok(piece.map(|p| (p, face.as_ref().map(|f| f.describe()).unwrap_or(Describe::None))))
+        let meshed = match piece {
+            None => None,
+            Some(p) => Some(Rc::new(kept::Meshed {
+                triangles: place(mv, &p.positions, false)?,
+                normals: place(mv, &p.normals, true)?,
+                lies_on: face.as_ref().map(|f| f.describe()).unwrap_or(Describe::None),
+            })),
+        };
+        if let Some(key) = key {
+            kept::keep(key, meshed.clone());
+        }
+        Ok(meshed)
+    }
+
+    /// All that a face's mesh is made from (see kept.rs). A surface's record
+    /// is never written over, so where it is stands for what it says.
+    fn face_key(&self, surface: &Option<Rec>, mv: &Option<Move>, loops: &[Vec<V3>]) -> Vec<u64> {
+        let points: usize = loops.iter().map(|ring| 1 + 3 * ring.len()).sum();
+        let mut key = Vec::with_capacity(points + 21);
+        key.push(self.file as u64);
+        match surface {
+            Some(Rec::Real(r, from)) => key.extend([*r as u64, *from as u64]),
+            _ => key.extend([u64::MAX; 2]),
+        }
+        key.push(mv.is_some() as u64);
+        if let Some(m) = mv {
+            for row in [m.x, m.y, m.z, m.t] {
+                key.push(row.is_some() as u64);
+                key.extend(row.unwrap_or_default().map(f64::to_bits));
+            }
+            key.push(m.scale.to_bits());
+        }
+        for ring in loops {
+            key.push(ring.len() as u64);
+            key.extend(ring.iter().flatten().map(|x| x.to_bits()));
+        }
+        key
     }
 
     // ---------- bodies ----------
@@ -1241,20 +1290,21 @@ impl Sab {
         }
         let mv = self.body_transform(view, index)?;
         let mut edges = EdgeCache { index: HashMap::new(), list: Vec::new() };
-        let mut positions: Vec<f64> = Vec::new();
-        let mut normals: Vec<f64> = Vec::new();
+        let mut triangles: Vec<f32> = Vec::new();
+        // (Placing no normals still fails where the transform is broken.)
+        let mut normals: Vec<f32> = place(&mv, &[], true)?;
         let mut face_starts = Vec::with_capacity(faces.len());
         let mut surfaces = Vec::with_capacity(faces.len());
         for &face in &faces {
             let piece = match self.need(view, Some(face)) {
-                Ok(rec) => self.tessellate_face(view, &rec, &mut edges).unwrap_or(None),
+                Ok(rec) => self.tessellate_face(view, &rec, &mut edges, &mv).unwrap_or(None),
                 Err(_) => None,
             };
-            face_starts.push((positions.len() / 9) as u32);
+            face_starts.push((triangles.len() / 9) as u32);
             match piece {
-                Some((p, describe)) => {
-                    surfaces.push(describe);
-                    positions.extend_from_slice(&p.positions);
+                Some(p) => {
+                    surfaces.push(p.lies_on);
+                    triangles.extend_from_slice(&p.triangles);
                     normals.extend_from_slice(&p.normals);
                 }
                 None => surfaces.push(Describe::None),
@@ -1272,20 +1322,6 @@ impl Sab {
                 edge_points.extend_from_slice(&points[k + 1]);
             }
         }
-        let place = |array: &[f64], normal: bool| -> R<Vec<f32>> {
-            let Some(m) = &mv else { return Ok(array.iter().map(|&x| x as f32).collect()) };
-            let origin = if normal { Some(m.at([0.0, 0.0, 0.0])?) } else { None };
-            let mut out = Vec::with_capacity(array.len());
-            // Points and normals come three numbers at a time.
-            for c in array.chunks_exact(3) {
-                let mut p = m.at([c[0], c[1], c[2]])?;
-                if let Some(o) = origin {
-                    p = unit3(sub3(p, o));
-                }
-                out.extend(p.iter().map(|&x| x as f32));
-            }
-            Ok(out)
-        };
         // What each face lies on, placed as the body is.
         let mut placed = Vec::with_capacity(surfaces.len());
         for s in surfaces {
@@ -1294,9 +1330,7 @@ impl Sab {
                 (_, s) => s,
             });
         }
-        let triangles = place(&positions, false)?;
-        let normals = place(&normals, true)?;
-        let edges_out = place(&edge_points, false)?;
+        let edges_out = place(&mv, &edge_points, false)?;
         let materials = faces.iter().map(|&f| self.material_of(view, f)).collect();
         Ok(Some(Body {
             surfaces: placed,
@@ -1310,6 +1344,21 @@ impl Sab {
             finished: f64::NAN,
         }))
     }
+}
+
+/// Points (or normals) placed as their body is, three numbers at a time.
+fn place(mv: &Option<Move>, array: &[f64], normal: bool) -> R<Vec<f32>> {
+    let Some(m) = mv else { return Ok(array.iter().map(|&x| x as f32).collect()) };
+    let origin = if normal { Some(m.at([0.0, 0.0, 0.0])?) } else { None };
+    let mut out = Vec::with_capacity(array.len());
+    for c in array.chunks_exact(3) {
+        let mut p = m.at([c[0], c[1], c[2]])?;
+        if let Some(o) = origin {
+            p = unit3(sub3(p, o));
+        }
+        out.extend(p.iter().map(|&x| x as f32));
+    }
+    Ok(out)
 }
 
 struct State {

@@ -16,7 +16,7 @@ onmessage = async ({ data }) => {
     try {
         await ready();
         if (kind === 'load') {
-            const at = readBrepHistory(new Uint8Array(data.bytes));
+            const at = readBrepHistory(new Uint8Array(data.bytes), { keep: false });
             if (at) histories.set(key, at);
             postMessage({ id, states: at ? at.states : null });
             return;
@@ -24,19 +24,9 @@ onmessage = async ({ data }) => {
         if (kind === 'state') {
             const at = histories.get(key);
             if (!at) throw new Error('no such history');
-            // Copies, since the history keeps its own for the next ask.
-            const transfer = [];
-            const bodies = at(data.number).map((body) => {
-                if (!body) return null;
-                const out = { ...body };
-                for (const name of ['triangles', 'normals', 'faceStarts', 'edges', 'edgeStarts']) {
-                    if (ArrayBuffer.isView(body[name])) {
-                        out[name] = body[name].slice();
-                        transfer.push(out[name].buffer);
-                    }
-                }
-                return out;
-            });
+            // Handed over, not copied: the page keeps each state it is given.
+            const bodies = at(data.number);
+            const transfer = bodies.flatMap((body) => (body ? [body.triangles, body.normals, body.faceStarts, body.edges, body.edgeStarts].map((array) => array.buffer) : []));
             postMessage({ id, bodies }, transfer);
         }
     } catch (error) {

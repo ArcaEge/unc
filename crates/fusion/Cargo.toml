@@ -1,0 +1,10 @@
+[package]
+name = "unc-fusion"
+description = "Fusion's exact geometry and its history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+unc-geometry = { path = "../geometry" }

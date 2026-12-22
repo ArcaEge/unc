@@ -1,0 +1,9 @@
+[package]
+name = "unc-geometry"
+description = "The geometry every format shares"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

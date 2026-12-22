@@ -1,14 +1,13 @@
-//! One part's triangles from its exact shape: what onshape_brep.js's
-//! meshPart did, for the Onshape and SolidWorks readers alike.
+//! One part's triangles from its exact shape: SolidWorks parts,
+//! and any plugin that hands over exact shapes (meshExactPart).
 //!
 //! A part is faces (a surface and loops of edges) and edges (a curve and
 //! where each starts, passes and ends), in metres. A face on a surface this
 //! knows (plane, cylinder, cone, sphere, torus, B-spline, or one a reader
-//! made) is meshed on it; one Onshape describes only by kind reuses the
+//! made) is meshed on it; one described only by its kind reuses the
 //! finished part's mesh of the same face where it is still the same face,
-//! and is otherwise filled from its boundary. As with the rest of the
-//! crate, every step follows the JavaScript it replaced, so the results
-//! are the same to the last bit.
+//! and is otherwise filled from its boundary. Sums keep their
+//! order, so results stay the same to the last bit.
 
 use crate::faces::{self, Face};
 use crate::mesh::{self, Shape, Surface};
@@ -74,7 +73,7 @@ fn angle_step(radius: f64) -> f64 {
 
 // ---------- what a reader hands over ----------
 
-/// A B-spline curve as Onshape describes it (metres): `degree` as given
+/// A B-spline curve (metres): `degree` as given
 /// (NaN when missing), its knots and control points.
 pub struct CurveSpline {
     pub degree: f64,
@@ -442,7 +441,7 @@ fn edge_points(edge: &Edge) -> Vec<V3> {
     if matches!(curve, CurveDesc::Line) {
         return vec![start, end];
     }
-    // A curve Onshape describes only by kind: through the points it gives.
+    // A curve described only by its kind: through the points it gives.
     [Some(start), quarter, mid, Some(end)].into_iter().flatten().collect()
 }
 
@@ -538,7 +537,7 @@ fn sphere_pole(loops: &[Vec<V3>], radius: f64) -> V3 {
     }
 }
 
-/// How far a face's triangles are from the area and box Onshape gives it,
+/// How far a face's triangles are from the area and box given for it,
 /// as a share of each.
 fn mismatch(piece: &mesh::Piece, area: f64, box_: Option<[f64; 6]>) -> f64 {
     let p = &piece.positions;
@@ -576,8 +575,8 @@ fn other_sides(surface: &Surface, loops: &[Vec<V3>]) -> Vec<Surface> {
     }
 }
 
-/// surfaceOf: a face's surface, in centimetres; None when Onshape doesn't
-/// say what it is.
+/// A face's surface, in centimetres; None when the part doesn't say what it
+/// is.
 fn surface_of(description: Option<&SurfaceDesc>, loops: &[Vec<V3>], box_: Option<[f64; 6]>, spline: Option<&FreeForm>, handles: &mut Vec<usize>) -> Result<Option<Face>, faces::Thrown> {
     if let Some(s) = spline {
         if let Some(surface) = free_form(s, handles) {
@@ -821,7 +820,7 @@ pub fn mesh_part(faces: &[PartFace], edges: &[Edge], finished: Option<&Finished>
                 approximate += 1;
             }
             piece = mesh::mesh_face(surface.as_ref().map(|f| &f.surface), &loops).unwrap_or(None);
-            // Onshape doesn't say which side of its surface a face is on, or
+            // The part may not say which side of its surface a face is on, or
             // which way a cone widens. Where the edges leave that open the
             // face's area and box don't.
             if let (Some(s), true, Some(first)) = (surface.as_mut(), face.outside.is_nan(), &piece) {

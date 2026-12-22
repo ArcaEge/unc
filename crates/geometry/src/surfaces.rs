@@ -91,7 +91,7 @@ pub fn grid(handle: usize) -> &'static mut Grid {
     }
 }
 
-// ---------- B-spline surfaces (fusion_brep.js splineSurface) ----------
+// ---------- B-spline surfaces ----------
 
 pub struct Spline {
     pub du: usize,
@@ -132,7 +132,7 @@ pub fn knot(knots: &[f64], k: isize) -> f64 {
     }
 }
 
-/// fusion_brep.js's basis: fills `n` with the basis functions at t and
+/// Fills `n` with the basis functions at t and
 /// returns the first one's index.
 pub fn basis(knots: &[f64], degree: usize, t: f64, n: &mut [f64], left: &mut [f64], right: &mut [f64]) -> isize {
     let len = knots.len() as isize;

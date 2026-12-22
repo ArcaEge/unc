@@ -1,0 +1,123 @@
+// Rolling a design's bodies back along its timeline.
+
+// A Fusion file keeps its modelling kernel's undo history with the B-rep,
+// and each timeline feature the state it ended on, so the shapes at any
+// step are read straight from it (crates/fusion), as Fusion's own
+// rollback shows them. Only a design whose bodies all sit in one component
+// rolls back its bodies; the others roll back their sketches only.
+export function withHistory(design) {
+    if (design.links?.length) return withLinks(design);
+    if (design.componentHistories && design.timeline.length) return withComponentHistories(design);
+    const holding = design.components.filter((component) => component.bodies.length);
+    if (holding.length !== 1 || !design.timeline.length || !design.brepHistory) return design;
+    const component = holding[0];
+    const at = design.components.indexOf(component);
+    const own = new Set(component.bodies);
+    let history = null;
+    design.rollback = async (count) => {
+        history ||= design.brepHistory().catch((error) => { history = null; throw error; });
+        const states = await history;
+        if (!states) throw new Error('this file keeps no history to roll back with');
+        // The state the last feature before the marker ended on; before
+        // the first, none.
+        const done = design.timeline.slice(0, count).map((step) => step.id).filter((id) => Number.isFinite(id) && id >= 0);
+        const number = done.length ? Math.max(...done) : -Infinity;
+        // A file can keep fewer states than features (the kernel merges
+        // older ones); a step between two kept ones can't be shown as it was.
+        if (number !== -Infinity && !states.states.includes(number)) {
+            return { bodies: null, note: 'Bodies shown finished: the file skips this step.' };
+        }
+        return {
+            bodies: (await states(number)).map((body) => ({ component: at, body })),
+            replaces: (body) => own.has(body),
+        };
+    };
+    design.rollbackLive = true;
+    return design;
+}
+
+// An assembly keeps each component's history in that component's own B-rep
+// file, and each timeline feature is a state of the one it changed. A
+// feature's id can turn up in more than one component's history (each
+// counts its own); it belongs to the one whose record comes last before
+// the feature in the design.
+function withComponentHistories(design) {
+    let loading = null;
+    design.rollback = async (count) => {
+        loading ||= design.componentHistories().catch((error) => { loading = null; throw error; });
+        const histories = await loading;
+        if (!histories.some(Boolean)) throw new Error('this file keeps no history to roll back with');
+        const sections = design.componentSections || [];
+        const owner = (step) => {
+            const candidates = histories.map((h, k) => (h && h.states.includes(step.id) ? k : -1)).filter((k) => k >= 0);
+            if (candidates.length < 2) return candidates[0] ?? -1;
+            const before = candidates.filter((k) => sections[k] >= 0 && sections[k] <= step.at);
+            const pick = (list) => list.reduce((best, k) => (sections[k] > sections[best] ? k : best), list[0]);
+            return before.length ? pick(before) : candidates[0];
+        };
+        const done = design.timeline.slice(0, count).filter((step) => Number.isFinite(step.id) && step.id >= 0);
+        const bodies = [];
+        const replaced = new Set();
+        let kept = false;
+        for (let k = 0; k < histories.length; k++) {
+            const states = histories[k];
+            if (!states) continue;
+            const own = done.filter((step) => owner(step) === k).map((step) => step.id);
+            // Before its first feature the component has no bodies yet.
+            const number = own.length ? Math.max(...own) : -Infinity;
+            if (number !== -Infinity && !states.states.includes(number)) {
+                kept = true;
+                continue;
+            }
+            for (const body of await states(number)) bodies.push({ component: k, body });
+            for (const body of design.components[k].bodies) replaced.add(body);
+        }
+        return {
+            bodies,
+            replaces: (body) => replaced.has(body),
+            note: kept ? 'Some bodies shown finished: their files skip this step.' : null,
+        };
+    };
+    design.rollbackLive = true;
+    return design;
+}
+
+// An assembly of linked designs: each rolls back along its own steps, which
+// follow its insert step in the timeline, and before that step it isn't
+// there at all.
+function withLinks(design) {
+    const parts = design.links.map((link) => {
+        const own = withHistory({
+            components: design.components.slice(link.first, link.first + link.count),
+            timeline: link.design.timeline || [],
+            brepHistory: link.design.brepHistory,
+            componentHistories: link.design.componentHistories,
+            componentSections: link.design.componentSections,
+        });
+        return { link, own, components: new Set(design.components.slice(link.first, link.first + link.count)) };
+    });
+    design.rollback = async (count) => {
+        const done = design.timeline.slice(0, count);
+        const bodies = [];
+        const replaced = new Set();
+        const notes = [];
+        for (const [k, { link, own, components }] of parts.entries()) {
+            const inserted = done.some((step) => step.link === k && !step.linked);
+            const steps = done.filter((step) => step.link === k && step.linked).length;
+            const mine = (body) => [...components].some((component) => component.bodies.includes(body));
+            if (!inserted) {
+                for (const component of components) for (const body of component.bodies) replaced.add(body);
+                continue;
+            }
+            if (steps >= (link.design.timeline || []).length || !own.rollback) continue;
+            const state = await own.rollback(steps);
+            if (!state.bodies) { if (state.note) notes.push(state.note); continue; }
+            for (const { component, body } of state.bodies) bodies.push({ component: component + link.first, body });
+            for (const component of components) for (const body of component.bodies) if (state.replaces(body) || mine(body)) replaced.add(body);
+            if (state.note) notes.push(state.note);
+        }
+        return { bodies, replaces: (body) => replaced.has(body), note: notes[0] || null };
+    };
+    design.rollbackLive = true;
+    return design;
+}

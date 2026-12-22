@@ -1,0 +1,189 @@
+// What every format uses: bodies from triangles, exact parts, and the
+// distance between two picks.
+
+import { exportsOf, heap, outAt, write } from './module.js';
+
+// The shortest distance between two picks, each
+// { triangles: [[a, b, c]], segments: [[a, b]] } of [x, y, z]
+// corners: { gap, pair: [p, q] }, or null with nothing to measure.
+export function closestBetween(one, two) {
+    const e = exportsOf();
+    const numbers = [];
+    for (const pick of [one, two]) {
+        numbers.push(pick.triangles.length);
+        for (const t of pick.triangles) for (const c of t) numbers.push(c[0], c[1], c[2]);
+        numbers.push(pick.segments.length);
+        for (const s of pick.segments) for (const c of s) numbers.push(c[0], c[1], c[2]);
+    }
+    write(numbers);
+    e.closest_between();
+    const v = heap();
+    const out = outAt();
+    if (v[out] < 0) return null;
+    return { gap: v[out], pair: [[v[out + 1], v[out + 2], v[out + 3]], [v[out + 4], v[out + 5], v[out + 6]]] };
+}
+
+// A body from meshes that know their faces (bodies.rs), as OpenCascade makes
+// them: each { position, normal, index, faces: [[first, last]] }, placed by a
+// 3x4 matrix (or null). It has unindexed triangles with normals, where each
+// face starts, and the edges between faces, chained so each edge measures as
+// one curve. `edges: false` skips the edges (an assembly part doesn't draw
+// them), which is most of the work on a large mesh.
+export function bodyFrom(meshes, matrix, { edges: withEdges = true } = {}) {
+    const e = exportsOf();
+    let size = 3 + (matrix ? 12 : 0);
+    for (const m of meshes) size += 4 + 2 * m.faces.length + m.position.length * (m.normal ? 2 : 1) + m.index.length;
+    let at = e.scratch(size) >>> 3;
+    const v = heap();
+    v[at++] = withEdges ? 1 : 0;
+    v[at++] = matrix ? 1 : 0;
+    if (matrix) for (let k = 0; k < 12; k++) v[at++] = Number(matrix[k]);
+    v[at++] = meshes.length;
+    for (const m of meshes) {
+        v[at++] = m.normal ? 1 : 0;
+        v[at++] = m.position.length;
+        v[at++] = m.index.length;
+        v[at++] = m.faces.length;
+        for (const [first, last] of m.faces) { v[at++] = Number(first); v[at++] = Number(last); }
+        v.set(m.position, at);
+        at += m.position.length;
+        if (m.normal) { v.set(m.normal, at); at += m.normal.length; }
+        v.set(m.index, at);
+        at += m.index.length;
+    }
+    e.body_from();
+    const body = bodyOut(e);
+    delete body.order;
+    return body;
+}
+
+// A body from a bare triangle soup (bodies.rs): flat regions as faces, sharp
+// and open sides as edges, and `order`, the soup's triangles in the body's
+// order.
+export function meshBody(raw) {
+    const e = exportsOf();
+    const at = e.scratch(raw.length) >>> 3;
+    heap().set(raw, at);
+    e.mesh_body(raw.length);
+    return bodyOut(e);
+}
+
+// One part's triangles from its exact shape (part.rs), for a format that
+// describes shapes instead of meshing them. `part` is { faces, edges }, in
+// metres:
+//
+// - an edge is { points } or { start, end, mid, quarter, sweep, curve },
+//   whose curve is { type: 'line' | 'circle' | 'ellipse' | 'bspline', ... }
+// - a face is { id, loops, surface, spline, box, area, outside }: each loop a
+//   list of [edge, forward]; its surface { type: 'plane' | 'cylinder' |
+//   'cone' | 'sphere' | 'torus' | 'extruded', ... }; and its B-spline
+//   surface, where it has one
+//
+// A face on a surface whose shape is given is meshed on it. One known only
+// by its kind reuses `finished` (the part as it ends up, as this returns it)
+// where it is still the same face, and is otherwise filled from its
+// boundary. Gives { triangles, normals, faceStarts, faceIds, approximate },
+// in centimetres, `approximate` counting the faces filled that way.
+export function meshExactPart(part, finished) {
+    const e = exportsOf();
+    const n = [];
+    const num = (x) => n.push(x === undefined || x === null ? NaN : Number(x));
+    const v3 = (v) => { if (v) n.push(1, Number(v[0]), Number(v[1]), Number(v[2])); else n.push(0); };
+    const list = (a) => { a = a || []; n.push(a.length); for (const x of a) n.push(Number(x)); };
+    const curveSpline = (c) => { num(c.degree); list(c.knots); list(c.controlPoints); n.push(c.rational ? 1 : 0, c.periodic ? 1 : 0); };
+    const edges = part.edges || [];
+    n.push(edges.length);
+    for (const edge of edges) {
+        if (edge.points) {
+            n.push(1, edge.points.length);
+            for (const p of edge.points) n.push(Number(p[0]), Number(p[1]), Number(p[2]));
+            continue;
+        }
+        n.push(0);
+        v3(edge.start); v3(edge.end); v3(edge.mid); v3(edge.quarter);
+        num(edge.sweep);
+        const c = edge.curve || {};
+        if (c.type === 'circle') { n.push(1); v3(c.origin); v3(c.normal); num(c.radius); }
+        else if (c.type === 'ellipse') { n.push(2); v3(c.origin); v3(c.normal); v3(c.majorAxis); num(c.majorRadius); num(c.minorRadius); }
+        else if (c.type === 'bspline') { if (c.controlPoints) { n.push(3, 1); curveSpline(c); } else n.push(3, 0); }
+        else if (c.type === 'line') n.push(4);
+        else n.push(0);
+    }
+    const faces = part.faces || [];
+    const finishedAt = new Map();
+    if (finished?.triangles && finished.faceIds) finished.faceIds.forEach((id, k) => finishedAt.set(id, k));
+    n.push(faces.length);
+    for (const face of faces) {
+        const loops = face.loops || [];
+        n.push(loops.length);
+        for (const loop of loops) {
+            n.push(loop.length);
+            for (const [at, forward] of loop) n.push(Number(at), forward ? 1 : 0);
+        }
+        const d = face.surface;
+        if (!d) n.push(0);
+        else if (d.type === 'plane') { n.push(1); v3(d.origin); v3(d.normal); }
+        else if (d.type === 'cylinder') { n.push(2); v3(d.origin); v3(d.axis); num(d.radius); }
+        else if (d.type === 'cone') { n.push(3); v3(d.origin); v3(d.axis); num(d.radius); num(d.halfAngle); }
+        else if (d.type === 'sphere') { n.push(4); v3(d.origin); num(d.radius); }
+        else if (d.type === 'torus') { n.push(5); v3(d.origin); v3(d.axis); num(d.majorRadius); num(d.minorRadius); }
+        else if (d.type === 'extruded') {
+            n.push(6);
+            if (d.profile && d.profile.type === 'bspline') { n.push(1); curveSpline(d.profile); } else n.push(0);
+            v3(d.direction);
+        } else n.push(7);
+        const s = face.spline;
+        if (s) {
+            n.push(1); num(s.du); num(s.dv); num(s.nu); num(s.nv); n.push(s.rational ? 1 : 0);
+            list(s.uKnots); list(s.vKnots);
+            const [pu, pv] = s.periodic || [false, false];
+            n.push(pu ? 1 : 0, pv ? 1 : 0);
+            list(s.points);
+        } else n.push(0);
+        if (face.box) { n.push(1); for (let k = 0; k < 6; k++) num(face.box[k]); } else n.push(0);
+        num(face.area);
+        num(face.outside);
+        n.push(finishedAt.has(face.id) ? finishedAt.get(face.id) : -1);
+    }
+    if (finishedAt.size) {
+        n.push(1);
+        list(finished.triangles);
+        if (finished.normals) { n.push(1); list(finished.normals); } else n.push(0);
+        list(finished.faceStarts);
+    } else n.push(0);
+    write(n);
+    e.mesh_part();
+    const buffer = e.memory.buffer;
+    const r = new Float64Array(buffer, e.result(), e.result_len());
+    const [triangles, normals, starts, count] = r;
+    const ids = Array.from(r.subarray(4, 4 + count), (k) => faces[k].id);
+    const floats = e.floats();
+    return {
+        triangles: new Float32Array(buffer, floats, triangles).slice(),
+        normals: new Float32Array(buffer, floats + 4 * triangles, normals).slice(),
+        faceStarts: new Uint32Array(buffer, e.wholes(), starts).slice(),
+        faceIds: ids,
+        approximate: r[4 + count],
+    };
+}
+
+// body_from's and mesh_body's results: the counts, the face and edge
+// starts in `result`, the triangles, normals and edges in `floats` and the
+// triangles' order in `wholes`.
+function bodyOut(e) {
+    const buffer = e.memory.buffer;
+    const r = new Float64Array(buffer, e.result(), e.result_len());
+    const [triangles, hasNormals, faceStarts, hasEdges, edges, edgeStarts, order] = r.subarray(0, 7);
+    const floatsAt = e.floats();
+    let f = 0;
+    const floats = (n) => { const out = new Float32Array(buffer, floatsAt + 4 * f, n).slice(); f += n; return out; };
+    const body = {
+        triangles: floats(triangles),
+        normals: hasNormals ? floats(triangles) : null,
+        faceStarts: Array.from(r.subarray(7, 7 + faceStarts)),
+        edges: hasEdges ? floats(edges) : null,
+        edgeStarts: Array.from(r.subarray(7 + faceStarts, 7 + faceStarts + edgeStarts)),
+        order: new Uint32Array(buffer, e.wholes(), order).slice(),
+    };
+    return body;
+}

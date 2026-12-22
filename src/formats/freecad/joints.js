@@ -1,0 +1,111 @@
+// The Assembly workbench's joints.
+
+import { IDENTITY, multiply } from './matrices.js';
+import { isContainer } from './shapes.js';
+import { MM } from './units.js';
+import { childOf, childrenOf, enumeration, flag, placementMatrix } from './xml.js';
+
+// FreeCAD's Assembly workbench (1.0 on) keeps its joints as Python features
+// (JointObject.py's Joint): JointType names the kind, and each side has a
+// Reference (a link to an object, with the path to a face, an edge or a
+// vertex) and a Placement, the joint's coordinate system in the coordinates
+// of the object that path leads to (a body, a plain shape or a link). FreeCAD
+// 1.0 links each reference from the assembly, with the whole path; later
+// versions link the moving part itself. A grounded part has a GroundedJoint
+// with ObjectToGround. In unc's terms: the components the joint joins,
+// and its frame in centimetres.
+const JOINT_TYPES = ['Fixed', 'Revolute', 'Cylindrical', 'Slider', 'Ball', 'Distance', 'Parallel', 'Perpendicular', 'Angle', 'RackPinion', 'Screw', 'Gears', 'Belt'];
+const JOINT_KINDS = { Fixed: 'fastened', Revolute: 'revolute', Cylindrical: 'cylindrical', Slider: 'slider', Ball: 'ball' };
+const ELEMENT = /^(Face|Edge|Vertex)\d+$|^$/;
+
+export function readJoints(objects, order, { components, componentFor, partOf, partMatrix, placementOf, toCm }) {
+    const joints = [];
+    const grounded = [];
+    const python = (object) => childOf(object.properties.get('Proxy'), 'Python')?.attrs.class || '';
+    const suppressed = (object) => {
+        const off = object.properties.get('Suppressed');
+        const on = object.properties.get('Activated');
+        return Boolean((off && flag(off)) || (on && !flag(on)));
+    };
+    const isAssembly = (name) => objects.get(name)?.type.startsWith('Assembly::AssemblyObject');
+    const indexOf = (name) => {
+        if (!name) return null;
+        const k = components.indexOf(componentFor(name));
+        return k > 0 ? k : null;
+    };
+    // The moving part a reference leads to, and the reference object's
+    // placement in the document (millimetres).
+    const side = (property) => {
+        const link = childOf(property, 'XLink') || childOf(property, 'LinkSub');
+        const name = link?.attrs.name || link?.attrs.value;
+        if (!name || !objects.has(name) || link.attrs.file) return null;
+        const sub = link.attrs.sub ?? childrenOf(link, 'Sub').map((s) => s.attrs.value)[0] ?? '';
+        const path = sub.split('.');
+        if (ELEMENT.test(path[path.length - 1])) path.pop();
+        let moving = name;
+        let matrix;
+        let chain;
+        if (isAssembly(name)) {
+            // From the assembly: the path's first name is the moving part,
+            // unless it is an assembly inside this one.
+            matrix = partMatrix(name);
+            chain = path;
+            moving = path.find((step) => objects.has(step) && !isAssembly(step)) || null;
+        } else {
+            matrix = partMatrix(partOf(name));
+            chain = [name, ...path];
+        }
+        // Down the path to the object the placement is in: a link or a body
+        // or a plain shape ends it (an assembly or part carries on).
+        let skip = null;
+        for (const step of chain) {
+            const object = objects.get(step);
+            if (!object) break;
+            if (step === skip) continue;
+            if (/^App::Link/.test(object.type)) {
+                const target = childOf(object.properties.get('LinkedObject'), 'XLink') || childOf(object.properties.get('LinkedObject'), 'Link');
+                matrix = multiply(matrix, placementMatrix(object.properties.get('LinkPlacement')) || placementOf(step));
+                skip = target?.attrs.name || target?.attrs.value || null;
+                if (!isContainer(objects.get(skip)?.type || '')) break;
+                continue;
+            }
+            matrix = multiply(matrix, placementOf(step));
+            if (!isContainer(object.type) && !isAssembly(step)) break;
+        }
+        return { moving, matrix };
+    };
+    for (const name of order) {
+        const object = objects.get(name);
+        if (!object || !/^App::FeaturePython/.test(object.type) || suppressed(object)) continue;
+        const kind = python(object);
+        if (kind === 'GroundedJoint' || object.properties.has('ObjectToGround')) {
+            const target = childOf(object.properties.get('ObjectToGround'), 'Link')?.attrs.value
+                || childOf(object.properties.get('ObjectToGround'), 'XLink')?.attrs.name;
+            const k = indexOf(target);
+            if (k !== null && !grounded.includes(k)) grounded.push(k);
+            continue;
+        }
+        if (!object.properties.has('JointType') || !object.properties.has('Reference1')) continue;
+        const { index, name: chosen } = enumeration(object.properties.get('JointType'));
+        const typeName = chosen || JOINT_TYPES[index] || 'Joint';
+        const one = side(object.properties.get('Reference1'));
+        const two = side(object.properties.get('Reference2'));
+        if (!one || !two) continue;
+        const a = indexOf(one.moving);
+        const b = indexOf(two.moving);
+        if (a === null && b === null) continue;
+        const frame = toCm(multiply(one.matrix, placementMatrix(object.properties.get('Placement1')) || IDENTITY));
+        const kind2 = JOINT_KINDS[typeName] || 'other';
+        joints.push({
+            name: object.label,
+            type: kind2,
+            label: kind2 === 'other' ? `${typeName.replace(/([a-z])([A-Z])/g, '$1 $2')} joint, not followed here` : null,
+            a, b,
+            origin: [frame[3], frame[7], frame[11]],
+            // The frame's axes, as columns of its rotation (toCm scales them).
+            x: [frame[0] / MM, frame[4] / MM, frame[8] / MM],
+            z: [frame[2] / MM, frame[6] / MM, frame[10] / MM],
+        });
+    }
+    return { joints, grounded };
+}

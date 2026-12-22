@@ -1,7 +1,6 @@
-//! Meshing one face of a body from its exact surface and its loops: a port
-//! of fusion_brep.js's onSurface and fromBoundary (and what they use),
-//! statement for statement so the triangles come out the same to the last
-//! digit. Vectors measure with V8's Math.hypot, as fusion_brep.js does.
+//! Meshing one face of a body from its exact surface and its loops. Vectors
+//! measure as V8's Math.hypot does (js.rs), and sums keep their order:
+//! changing either changes the triangles in the last digit.
 //!
 //! The face's loops are rings of points in space (centimetres), each run
 //! with the face on its left seen from outside. The result is the face's

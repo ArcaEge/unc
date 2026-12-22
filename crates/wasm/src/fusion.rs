@@ -48,8 +48,8 @@ pub extern "C" fn sab_states(handle: usize) -> i32 {
 }
 
 /// The design's bodies (`state` 0) or the model's at state `number`
-/// (`state` 1), laid out as cad_kernels.js's bodies() reads them: 1, or 0
-/// where JavaScript would have thrown.
+/// (`state` 1), laid out as src/kernels/fusion.js reads them: 1, or 0
+/// where the file's records don't make sense.
 #[no_mangle]
 pub extern "C" fn sab_bodies(handle: usize, state: u32, number: f64) -> i32 {
     unsafe {

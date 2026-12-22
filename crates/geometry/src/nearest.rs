@@ -4,9 +4,9 @@
 //! boxes that are surely farther than the best so far are skipped.
 
 pub enum Metric {
-    /// x² + y² + z², as parasolid_brep.js's grid search measures.
+    /// x² + y² + z², for the search over a grid of points.
     Squared,
-    /// V8's Math.hypot, as fusion_brep.js's spline search measures.
+    /// As V8's Math.hypot, for the search over a spline.
     Hypot,
 }
 

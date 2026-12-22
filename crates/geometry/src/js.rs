@@ -128,7 +128,7 @@ pub fn unit3(a: V3) -> V3 {
     let l = or(length3(a), 1.0);
     [a[0] / l, a[1] / l, a[2] / l]
 }
-/// fusion_brep.js's unit3, which measures with Math.hypot.
+/// A vector's direction, measured as Math.hypot does.
 #[inline]
 pub fn unit3_hypot(a: V3) -> V3 {
     let l = or(hypot3(a[0], a[1], a[2]), 1.0);

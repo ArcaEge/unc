@@ -4,7 +4,7 @@ use crate::buffers::*;
 use unc_geometry::surfaces::{read_v3, Reader};
 use unc_geometry::{bodies, measure, part, V3};
 
-// ---------- measuring in the viewer ----------
+// ---------- measuring ----------
 
 /// The shortest distance between two picks in the scratch buffer (see
 /// measure.rs for the layout); the gap and the two points go to `out`.
@@ -37,8 +37,8 @@ fn read_curve_spline(r: &mut Reader) -> part::CurveSpline {
     part::CurveSpline { degree, knots, control, rational, periodic }
 }
 
-/// Meshes the part in the scratch buffer, laid out as onshape_brep.js's
-/// meshPart writes it. The triangles and normals go to `floats`, the face
+/// Meshes the part in the scratch buffer, laid out as meshExactPart in
+/// src/kernels/shared.js writes it. The triangles and normals go to `floats`, the face
 /// starts to `wholes`, and `result` gets their counts, each face's place
 /// among the part's faces, then how many were filled from their boundary.
 #[no_mangle]
@@ -158,7 +158,7 @@ fn put_body(b: bodies::Body) {
 /// for each whether it has normals, its positions', corners' and faces'
 /// counts, each face's first and last triangle, then its positions,
 /// normals and corners. The body goes to `result`, `floats` and `wholes`
-/// as cad_kernels.js's bodyFrom reads it.
+/// as bodyFrom in src/kernels/shared.js reads it.
 #[no_mangle]
 pub extern "C" fn body_from() {
     let data = unsafe { &SCRATCH[..] };

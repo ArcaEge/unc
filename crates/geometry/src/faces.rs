@@ -17,7 +17,7 @@ const TWO_PI: f64 = 2.0 * PI;
 pub struct Thrown;
 pub type R<T> = Result<T, Thrown>;
 
-// ---------- vectors (fusion_brep.js's, which measure with Math.hypot) ----------
+// ---------- vectors (which measure as Math.hypot does) ----------
 
 pub fn sub3(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -75,7 +75,7 @@ pub fn angle_step(radius: f64) -> f64 {
     jmin(PI / 24.0, jmax(PI / 96.0, 2.0 * unsafe { acos(1.0 - 0.004 / r) }))
 }
 
-/// What a face lies on, as the viewer is told (describe()).
+/// What a face lies on, as a page measuring it is told.
 #[derive(Clone, Copy)]
 pub enum Describe {
     None,
@@ -120,7 +120,7 @@ impl Move {
     }
 }
 
-/// A face's surface: what the mesher takes, what the viewer is told, and
+/// A face's surface: what the mesher takes, what a page measuring it is told, and
 /// for a cone what it needs to fit itself to the face's boundary.
 pub struct Face {
     pub surface: Surface,

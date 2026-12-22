@@ -1,5 +1,5 @@
-//! Triangulating a polygon with holes: a port of the earcut that
-//! fusion_brep.js used (mapbox/earcut 2.2, ISC licence, Copyright (c) 2016
+//! Triangulating a polygon with holes: a port of earcut
+//! (mapbox/earcut 2.2, ISC licence, Copyright (c) 2016
 //! Mapbox), node for node, so it gives the same triangles. Nodes live in
 //! one list and point at each other by index; NONE is a null pointer.
 

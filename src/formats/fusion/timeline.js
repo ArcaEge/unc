@@ -1,0 +1,158 @@
+// The timeline and its parameters, from the design segment.
+
+import { utf16 } from './bytes.js';
+
+// A feature record: i32 own id, its name, its number, a run of zeros, a 1,
+// then (11 bytes on) the id of the feature before it and the bytes 04 01 00 00.
+// Sketches carry -1 for both ids and sit outside that chain.
+export function readTimeline(segment) {
+    const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
+    let features = [];
+    for (let i = 4; i + 80 < segment.length; i++) {
+        const length = segment[i];
+        if (!length || length > 48 || segment[i + 1] || segment[i + 2] || segment[i + 3]) continue;
+        let q = i + 4 + length * 2;
+        if (q + 60 > segment.length) continue;
+        const number = view.getUint32(q, true);
+        if (number > 100000) continue;
+        q += 4;
+        let zeros = 0;
+        while (zeros < 20 && segment[q + zeros] === 0) zeros++;
+        if (zeros < 12 || zeros > 18 || segment[q + zeros] !== 1) continue;
+        q += zeros + 1;
+        // Some features (a combine, a joint, ...) carry ten more bytes
+        // before the id of the one before them: a 1, then a u32.
+        const shift = segment[q + 10] === 1 ? 10 : 0;
+        // A sketch that came in with a pasted component is written with
+        // 0x101; it belongs to that component, not to the design's timeline.
+        // Newer Fusion versions write every feature with 0x101, so a file
+        // with no 0x104 feature at all has its timeline in those.
+        const flags = view.getUint32(q + 15 + shift, true);
+        if (flags !== 0x104 && flags !== 0x101) continue;
+        const copied = flags === 0x101;
+        const name = utf16.decode(segment.subarray(i + 4, i + 4 + length * 2));
+        if (/[\u0000-\u001f]/.test(name)) continue;
+        features.push({
+            copied,
+            id: view.getInt32(i - 4, true),
+            previous: view.getInt32(q + 11 + shift, true),
+            name: `${name}${number || ''}`,
+            sketch: view.getInt32(i - 4, true) === -1,
+            // What the feature made: for a sketch, an id just past the
+            // sketch's own, so sketches sort into creation order by it.
+            target: view.getUint32(q, true),
+            at: i,
+            parameters: [],
+            operation: readOperation(segment, view, i),
+        });
+        i = q;
+    }
+    // Where most features are 0x104, the 0x101 ones came in with pasted
+    // components. Newer files write nearly all with 0x101; there it marks
+    // nothing.
+    const marked = features.filter((feature) => !feature.copied).length;
+    if (marked && marked * 2 > features.length) {
+        features = features.filter((feature) => !feature.copied || feature.sketch);
+    } else {
+        features.forEach((feature) => { feature.copied = false; });
+    }
+    // File order is nearly the timeline's order; features moved after the
+    // fact are not, so lay the chained ones out by their chain, in the slots
+    // that chain's features held, and leave each sketch where it was
+    // written. An assembly has a chain for each component's own history.
+    const chained = features.filter((feature) => !feature.sketch);
+    const ids = new Set(chained.map((feature) => feature.id));
+    const used = new Set();
+    const placed = new Map();
+    for (const head of chained.filter((f) => !ids.has(f.previous))) {
+        if (used.has(head)) continue;
+        const chain = [];
+        for (let feature = head; feature && !used.has(feature);) {
+            chain.push(feature);
+            used.add(feature);
+            feature = chained.find((f) => !used.has(f) && f.previous === feature.id);
+        }
+        const slots = chain.map((feature) => chained.indexOf(feature)).sort((a, b) => a - b);
+        chain.forEach((feature, k) => placed.set(slots[k], feature));
+    }
+    if (placed.size !== chained.length) return features;
+    let next = 0;
+    return features.map((feature) => (feature.sketch ? feature : placed.get(next++)));
+}
+
+// A feature's record starts with a class tag (u32 3, then three digits) and
+// its id. In an extrude's, the u32 13 bytes after that (23 when it starts
+// from an offset) is the operation the dialog shows: 1 joins, 2 cuts, 4 makes a new body. 3 and 5 follow
+// Fusion's order (intersect, new component) but haven't been seen in a
+// file. Other features store something else there, so the viewer reads it
+// only for extrudes.
+const OPERATIONS = { 1: 'Join', 2: 'Cut', 3: 'Intersect', 4: 'New Body', 5: 'New Component' };
+
+function readOperation(segment, view, at) {
+    const digit = (k) => segment[k] >= 48 && segment[k] <= 57;
+    for (let k = at - 4; k > Math.max(0, at - 600); k--) {
+        if (segment[k] !== 3 || segment[k + 1] || segment[k + 2] || segment[k + 3] || !digit(k + 4) || !digit(k + 5) || !digit(k + 6)) continue;
+        if (k + 42 > segment.length || segment[k + 20] !== 1) return null;
+        // A start offset adds a flag and the id of what it is measured from.
+        return OPERATIONS[view.getUint32(segment[k + 25] === 1 ? k + 38 : k + 28, true)] || null;
+    }
+    return null;
+}
+
+// ---------- parameters ----------
+
+function readText(view, bytes, at) {
+    if (at + 4 > bytes.length) return null;
+    const length = view.getUint32(at, true);
+    if (length > 80 || at + 4 + length * 2 > bytes.length) return null;
+    const text = utf16.decode(bytes.subarray(at + 4, at + 4 + length * 2));
+    if (/[\u0000-\u001f\ufffd]/.test(text)) return null;
+    return { text, end: at + 4 + length * 2 };
+}
+
+// A parameter: its expression ("4.1 in"), a run of zero bytes, its role in
+// the feature ("AlongDistance", "Linear Dimension-2"), an empty string, its
+// unit, its name ("d15"), then its value in Fusion's internal units.
+export function readParameters(segment) {
+    const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
+    const found = [];
+    for (let i = 0; i + 40 < segment.length; i++) {
+        const length = segment[i];
+        if (!length || length > 60 || segment[i + 1] || segment[i + 2] || segment[i + 3] || segment[i + 5]) continue;
+        const expression = readText(view, segment, i);
+        // A number with its unit, or a sketch text's quoted string.
+        // A text's is followed by a 1 before the zeros.
+        const quoted = expression && /^'[^']*'$/.test(expression.text);
+        if (!expression || !(quoted || /\d/.test(expression.text))) continue;
+        const after = expression.end + (quoted && segment[expression.end] === 1 ? 1 : 0);
+        let zeros = 0;
+        while (zeros < 20 && segment[after + zeros] === 0) zeros++;
+        if (zeros < 8 || zeros > 16) continue;
+        const role = readText(view, segment, after + zeros);
+        if (!role || !/^[A-Za-z][A-Za-z0-9 _-]*$/.test(role.text)) continue;
+        const blank = readText(view, segment, role.end);
+        const unit = blank && readText(view, segment, blank.end);
+        const name = unit && readText(view, segment, unit.end);
+        if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.text) || name.end + 8 > segment.length) continue;
+        found.push({ at: i, expression: expression.text, role: role.text, unit: unit.text, name: name.text });
+        i = name.end + 7;
+    }
+    return found;
+}
+
+// A parameter follows the feature that owns it. A sketch's dimensions,
+// patterns and text can be written after later features (they were added
+// afterwards), so they go to the last sketch before them; every other
+// parameter goes to the last feature before it.
+export function attachParameters(timeline, parameters) {
+    const inFileOrder = [...timeline].sort((a, b) => a.at - b.at);
+    for (const parameter of parameters) {
+        const sketchy = /Dimension|^[RC]-Pattern\d|^Text\d/.test(parameter.role);
+        let owner = null;
+        for (const feature of inFileOrder) {
+            if (feature.at > parameter.at) break;
+            if (feature.sketch === sketchy) owner = feature;
+        }
+        if (owner) owner.parameters.push(parameter);
+    }
+}

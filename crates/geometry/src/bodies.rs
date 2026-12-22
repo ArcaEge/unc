@@ -1,10 +1,9 @@
-//! Bodies for the viewer from triangles: what freecad_format.js's bodyFrom
-//! (meshes OpenCascade made, face by face, for FreeCAD, SolidWorks and STEP
-//! files) and model_format.js's meshBody (a bare triangle soup, from an STL,
-//! 3MF, OBJ or glTF) did. Each gives unindexed triangles with normals, where
+//! Bodies from triangles that something else made: meshes that come face by
+//! face (OpenCascade's, or the ones SolidWorks saves), or a bare triangle
+//! soup (from an STL, 3MF, OBJ or glTF). Each gives unindexed triangles with normals, where
 //! each face's triangles start, and the edges as line segments chained into
-//! one run a curve. As with the rest of the crate, every step follows the
-//! JavaScript it replaced, so the results are the same to the last bit.
+//! one run a curve. Sums keep their order, so results stay
+//! the same to the last bit.
 
 use std::collections::HashMap;
 use std::hash::Hash;

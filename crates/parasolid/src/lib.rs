@@ -1,11 +1,11 @@
 //! SolidWorks parts: Parasolid's neutral binary transmits and the history
-//! SolidWorks keeps beside them (what parasolid_format.js read), and each
-//! state's bodies meshed from their exact shapes (parasolid_brep.js).
+//! SolidWorks keeps beside them, and each state's bodies meshed from their
+//! exact shapes.
 //!
 //! A transmit is a header and then nodes, each a type, its index and its
 //! fields. The first node of each type also says how its fields differ from
-//! Parasolid's base schema (parasolid_schema.js, handed over by
-//! cad_kernels.js). Values are big-endian. The "deltas" transmit is a chain
+//! Parasolid's base schema (src/formats/solidworks/schema.js, handed over
+//! as the module starts reading). Values are big-endian. The "deltas" transmit is a chain
 //! of marks, newest first, each with the changes that take the partition
 //! from that mark back to the one before; replaying the chain gives every
 //! stored state.
@@ -16,8 +16,8 @@
 //! normal points to; that side is the solid's outside when the face's back
 //! shell belongs to a solid region.
 //!
-//! As with the rest of the crate, every step follows the JavaScript it
-//! replaced, so the results are the same to the last bit.
+//! The arithmetic is done in the order JavaScript would do it, and measures
+//! with its Math functions, so results stay the same to the last bit.
 
 use unc_geometry::faces::Face;
 use unc_geometry::mesh::{Shape, Surface};
@@ -568,8 +568,8 @@ pub fn read_history(partition: &[u8], deltas: Option<&[u8]>, schema: &Schema, na
     Ok(states)
 }
 
-/// featureNames' raw material: the values of each UNICODE_VALUES node, in
-/// order (cad_kernels.js makes the names, as String.fromCodePoint did).
+/// What feature names are made of: the values of each UNICODE_VALUES node,
+/// in order (src/kernels/parasolid.js turns them into text).
 pub fn unicode_values(nodes: &Nodes, names: &mut Names) -> Vec<Vec<f64>> {
     let kind = names.id(b"type");
     let values = names.id(b"values");
@@ -1822,8 +1822,8 @@ fn whole_curve(g: &Get, curve: Option<&Node>) -> R<Option<Vec<V3>>> {
     Ok(None)
 }
 
-/// gridSurface: a surface (centimetres) from a grid of points over a curve
-/// carried along another; the numbers are cad_kernels.js grid()'s.
+/// A surface (centimetres) from a grid of points over a curve carried along
+/// another.
 fn grid_surface(numbers: Vec<f64>, u: [f64; 2], v: [f64; 2], u_periodic: bool, v_periodic: bool) -> Face {
     let handle = unc_geometry::grid_from(&numbers);
     HANDLES.with(|h| h.borrow_mut().push(handle));

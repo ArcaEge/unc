@@ -1,5 +1,5 @@
-//! The shortest distance between two things picked in the viewer
-//! (fusion_viewer.js's measuring): faces as triangles, edges and curves as
+//! The shortest distance between two things picked to be
+//! measured: faces as triangles, edges and curves as
 //! segments. A face also counts its inside, so each end point of the other
 //! pick is measured against its triangles too.
 //!
@@ -75,8 +75,7 @@ fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> V3 {
     along(along(a, ab, v), ac, w)
 }
 
-/// The closest points of two segments (Ericson 5.1.9), as the viewer's
-/// closestOnSegments. A point is a segment from itself to itself.
+/// The closest points of two segments (Ericson 5.1.9). A point is a segment from itself to itself.
 fn closest_on_segments(p1: V3, q1: V3, p2: V3, q2: V3) -> (V3, V3) {
     let d1 = sub(q1, p1);
     let d2 = sub(q2, p2);

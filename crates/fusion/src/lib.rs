@@ -1,6 +1,6 @@
-//! Fusion's exact geometry: the reading fusion_brep.js and
-//! fusion_history.js did, done here so a big design's records live in a
-//! few flat arrays instead of millions of small JavaScript ones.
+//! Fusion's exact geometry and its history. A big design's records live in a
+//! few flat arrays here, where in JavaScript they were millions of small
+//! objects.
 //!
 //! The .smbh file is Autodesk ShapeManager's binary format (an ACIS SAB
 //! file, "ASM BinaryFile4" or "ASM BinaryFile8"): a list of records, each a

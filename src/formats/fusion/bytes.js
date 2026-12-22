@@ -1,0 +1,62 @@
+// Finding things in Fusion's undocumented streams: length-prefixed labels,
+// plain text and tags.
+
+export const utf16 = new TextDecoder('utf-16le');
+
+
+// The scene graph and the design segment both write strings as a u32 length
+// then UTF-16. Walking the buffer once for every length-prefixed ASCII string
+// in `wanted` gives each one's position, in file order.
+export function findLabels(bytes, wanted) {
+    const found = [];
+    const lengths = new Set([...wanted].map((label) => label.length));
+    for (let i = 0; i + 8 < bytes.length; i++) {
+        const length = bytes[i];
+        if (!lengths.has(length) || bytes[i + 1] || bytes[i + 2] || bytes[i + 3] || bytes[i + 5]) continue;
+        const start = i + 4;
+        if (start + length * 2 > bytes.length) continue;
+        let label = '';
+        for (let k = 0; k < length; k++) {
+            const lo = bytes[start + k * 2];
+            if (bytes[start + k * 2 + 1] || lo < 0x20 || lo > 0x7e) { label = null; break; }
+            label += String.fromCharCode(lo);
+        }
+        if (label && wanted.has(label)) found.push({ label, at: i, end: start + length * 2 });
+    }
+    return found;
+}
+
+export function findAscii(bytes, text, from = 0) {
+    const first = text.charCodeAt(0);
+    for (let i = bytes.indexOf(first, from); i >= 0; i = bytes.indexOf(first, i + 1)) {
+        let k = 1;
+        while (k < text.length && bytes[i + k] === text.charCodeAt(k)) k++;
+        if (k === text.length) return i;
+    }
+    return -1;
+}
+
+// True when a class tag (u32 3 and three ASCII digits) starts at `at`.
+// Any tag when `digits` is left out.
+export function isTag(segment, at, digits) {
+    if (segment[at] !== 3 || segment[at + 1] || segment[at + 2] || segment[at + 3]) return false;
+    if (!digits) return [4, 5, 6].every((k) => segment[at + k] >= 0x30 && segment[at + k] <= 0x39);
+    return segment[at + 4] === digits.charCodeAt(0) && segment[at + 5] === digits.charCodeAt(1) && segment[at + 6] === digits.charCodeAt(2);
+}
+
+// Where `text` is written in UTF-16 between `from` and `to`, or -1.
+export function findUtf16(bytes, text, from, to) {
+    const end = Math.min(bytes.length, to) - text.length * 2;
+    for (let at = from; at <= end; at++) {
+        let k = 0;
+        while (k < text.length && bytes[at + k * 2] === text.charCodeAt(k) && bytes[at + k * 2 + 1] === 0) k++;
+        if (k === text.length) return at;
+    }
+    return -1;
+}
+
+
+export function entryEnding(entries, suffix) {
+    for (const [name, entry] of entries) if (name.endsWith(suffix)) return entry;
+    return null;
+}

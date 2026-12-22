@@ -92,3 +92,51 @@ function bodiesFrom(e, state) {
     }
     return bodies;
 }
+
+// The same, a little at a time, so that other workers can take a share of
+// the faces and something more urgent can come between. walkSab starts on a
+// state and says about how much work its faces are (0 for none to mesh).
+// `spare` is for a state meshed in case it is asked for.
+export function walkSab(file, number, spare = false) {
+    const work = exportsOf().sab_walk(file, number, spare ? 1 : 0);
+    if (work < 0) throw new Error("couldn't read the file's bodies");
+    return work;
+}
+
+// Meshes a few faces: whether none are left but those lent.
+export const meshSab = (file, count) => Boolean(exportsOf().sab_mesh(file, count));
+
+// About `work` of the faces, for another worker's meshFaces: { first, count,
+// bytes } and the work then `left`, or null when none are.
+export function lendSab(file, work) {
+    const e = exportsOf();
+    const count = e.sab_lend(file, work);
+    if (!count) return null;
+    const [first, left] = new Float64Array(e.memory.buffer, e.result(), 2);
+    return { first, count, left, bytes: new Uint8Array(e.memory.buffer, e.text(), e.text_len()).slice() };
+}
+
+// Takes lent faces back: meshFaces' answer, or null to mesh them here.
+export function takeSab(file, { first, count }, answer) {
+    const e = exportsOf();
+    const at = e.bytes(answer?.length || 0);
+    if (answer) new Uint8Array(e.memory.buffer, at, answer.length).set(answer);
+    e.sab_take(file, first, count);
+}
+
+// The state's bodies, once every face is meshed, as sabBodies gives them.
+export function finishSab(file) {
+    const e = exportsOf();
+    if (!e.sab_finish(file)) throw new Error("couldn't read the file's bodies");
+    return bodiesFrom(e, true);
+}
+
+export const leaveSab = (file) => exportsOf().sab_leave(file);
+
+export function meshFaces(bytes) {
+    const e = exportsOf();
+    const at = e.bytes(bytes.length);
+    new Uint8Array(e.memory.buffer, at, bytes.length).set(bytes);
+    e.faces_mesh();
+    return new Uint8Array(e.memory.buffer, e.text(), e.text_len()).slice();
+}

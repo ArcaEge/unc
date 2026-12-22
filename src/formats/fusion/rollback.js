@@ -1,39 +1,91 @@
 // Rolling a design's bodies back along its timeline.
 
+import { roomAhead } from '../../core/background.js';
+import { historyCrew } from './crew.js';
+
 // A Fusion file keeps its modelling kernel's undo history with the B-rep,
 // and each timeline feature the state it ended on, so the shapes at any
 // step are read straight from it (crates/fusion), as Fusion's own
 // rollback shows them. Only a design whose bodies all sit in one component
 // rolls back its bodies; the others roll back their sketches only.
 export function withHistory(design) {
-    if (design.links?.length) return withLinks(design);
-    if (design.componentHistories && design.timeline.length) return withComponentHistories(design);
+    const crew = historyCrew();
+    const history = rolling(design, crew);
+    if (!history) return design;
+    const { rollback } = history;
+    let used = false;
+    design.rollback = (count) => { used = true; return rollback(count); };
+    design.rollbackLive = true;
+    const stop = () => { crew.stop(); history.forget(); };
+    design.dispose = stop;
+    // A design let go of without dispose() takes its workers with it.
+    unused.register(design.rollback, crew);
+    // Gets the first rollback ready, till `signal` says to leave it. What
+    // has been read by then stays, but not what is half read.
+    if (crew.apart) {
+        ahead.set(design, async (signal) => {
+            if (used || history.size > roomAhead()) return;
+            let read = false;
+            signal.addEventListener('abort', () => { if (read) crew.quiet(); else if (!used) stop(); });
+            const meshAhead = await history.open();
+            read = true;
+            if (!signal.aborted) meshAhead?.(likely(design.timeline.length));
+        });
+    }
+    return design;
+}
+
+const unused = new FinalizationRegistry((crew) => crew.stop());
+
+// What gets each design's first rollback ready.
+const ahead = new WeakMap();
+export const getReady = (design, signal) => ahead.get(design)?.(signal);
+
+// The steps likely to be gone to first: the last but one, then the middle
+// and the quarters, whose faces most of the others share.
+const likely = (count) => [count - 1, count >> 1, (count * 3) >> 2, count >> 2].filter((k) => k > 0);
+
+// How a design rolls back, or null: `rollback`; `open`, which reads what it
+// takes and gives a function that meshes some steps ahead; `forget`, once
+// the crew has stopped; and the bytes the history unpacks to.
+function rolling(design, crew) {
+    if (design.links?.length) return withLinks(design, crew);
+    if (design.componentHistories && design.timeline.length) return withComponentHistories(design, crew);
     const holding = design.components.filter((component) => component.bodies.length);
-    if (holding.length !== 1 || !design.timeline.length || !design.brepHistory) return design;
+    if (holding.length !== 1 || !design.timeline.length || !design.brepHistory) return null;
     const component = holding[0];
     const at = design.components.indexOf(component);
     const own = new Set(component.bodies);
     let history = null;
-    design.rollback = async (count) => {
-        history ||= design.brepHistory().catch((error) => { history = null; throw error; });
-        const states = await history;
-        if (!states) throw new Error('this file keeps no history to roll back with');
-        // The state the last feature before the marker ended on; before
-        // the first, none.
+    const open = () => (history ||= design.brepHistory(crew).catch((error) => { history = null; throw error; }));
+    // The state the last feature before the marker ended on; before
+    // the first, none.
+    const numberAt = (count) => {
         const done = design.timeline.slice(0, count).map((step) => step.id).filter((id) => Number.isFinite(id) && id >= 0);
-        const number = done.length ? Math.max(...done) : -Infinity;
-        // A file can keep fewer states than features (the kernel merges
-        // older ones); a step between two kept ones can't be shown as it was.
-        if (number !== -Infinity && !states.states.includes(number)) {
-            return { bodies: null, note: 'Bodies shown finished: the file skips this step.' };
-        }
-        return {
-            bodies: (await states(number)).map((body) => ({ component: at, body })),
-            replaces: (body) => own.has(body),
-        };
+        return done.length ? Math.max(...done) : -Infinity;
     };
-    design.rollbackLive = true;
-    return design;
+    return {
+        size: design.brepHistory.size,
+        forget: () => { history = null; },
+        open: async () => {
+            const states = await open();
+            return states && ((counts) => states.ahead(counts.map(numberAt).filter((number) => states.states.includes(number))));
+        },
+        rollback: async (count) => {
+            const states = await open();
+            if (!states) throw new Error('this file keeps no history to roll back with');
+            const number = numberAt(count);
+            // A file can keep fewer states than features (the kernel merges
+            // older ones); a step between two kept ones can't be shown as it was.
+            if (number !== -Infinity && !states.states.includes(number)) {
+                return { bodies: null, note: 'Bodies shown finished: the file skips this step.' };
+            }
+            return {
+                bodies: (await states(number)).map((body) => ({ component: at, body })),
+                replaces: (body) => own.has(body),
+            };
+        },
+    };
 }
 
 // An assembly keeps each component's history in that component's own B-rep
@@ -41,13 +93,12 @@ export function withHistory(design) {
 // feature's id can turn up in more than one component's history (each
 // counts its own); it belongs to the one whose record comes last before
 // the feature in the design.
-function withComponentHistories(design) {
+function withComponentHistories(design, crew) {
     let loading = null;
-    design.rollback = async (count) => {
-        loading ||= design.componentHistories().catch((error) => { loading = null; throw error; });
-        const histories = await loading;
-        if (!histories.some(Boolean)) throw new Error('this file keeps no history to roll back with');
-        const sections = design.componentSections || [];
+    const open = () => (loading ||= design.componentHistories(crew).catch((error) => { loading = null; throw error; }));
+    const sections = design.componentSections || [];
+    // Each component's state after `count` steps.
+    const numbersAt = (histories, count) => {
         const owner = (step) => {
             const candidates = histories.map((h, k) => (h && h.states.includes(step.id) ? k : -1)).filter((k) => k >= 0);
             if (candidates.length < 2) return candidates[0] ?? -1;
@@ -56,47 +107,65 @@ function withComponentHistories(design) {
             return before.length ? pick(before) : candidates[0];
         };
         const done = design.timeline.slice(0, count).filter((step) => Number.isFinite(step.id) && step.id >= 0);
-        const bodies = [];
-        const replaced = new Set();
-        let kept = false;
-        for (let k = 0; k < histories.length; k++) {
-            const states = histories[k];
-            if (!states) continue;
-            const own = done.filter((step) => owner(step) === k).map((step) => step.id);
+        return histories.map((states, k) => {
+            const own = states ? done.filter((step) => owner(step) === k).map((step) => step.id) : [];
             // Before its first feature the component has no bodies yet.
-            const number = own.length ? Math.max(...own) : -Infinity;
-            if (number !== -Infinity && !states.states.includes(number)) {
-                kept = true;
-                continue;
-            }
-            for (const body of await states(number)) bodies.push({ component: k, body });
-            for (const body of design.components[k].bodies) replaced.add(body);
-        }
-        return {
-            bodies,
-            replaces: (body) => replaced.has(body),
-            note: kept ? 'Some bodies shown finished: their files skip this step.' : null,
-        };
+            return own.length ? Math.max(...own) : -Infinity;
+        });
     };
-    design.rollbackLive = true;
-    return design;
+    return {
+        size: design.componentHistories.size,
+        forget: () => { loading = null; },
+        open: async () => {
+            const histories = await open();
+            return (counts) => {
+                for (const numbers of counts.map((count) => numbersAt(histories, count))) {
+                    histories.forEach((states, k) => { if (states?.states.includes(numbers[k])) states.ahead([numbers[k]]); });
+                }
+            };
+        },
+        rollback: async (count) => {
+            const histories = await open();
+            if (!histories.some(Boolean)) throw new Error('this file keeps no history to roll back with');
+            const numbers = numbersAt(histories, count);
+            const bodies = [];
+            const replaced = new Set();
+            let kept = false;
+            for (let k = 0; k < histories.length; k++) {
+                const states = histories[k];
+                if (!states) continue;
+                const number = numbers[k];
+                if (number !== -Infinity && !states.states.includes(number)) {
+                    kept = true;
+                    continue;
+                }
+                for (const body of await states(number)) bodies.push({ component: k, body });
+                for (const body of design.components[k].bodies) replaced.add(body);
+            }
+            return {
+                bodies,
+                replaces: (body) => replaced.has(body),
+                note: kept ? 'Some bodies shown finished: their files skip this step.' : null,
+            };
+        },
+    };
 }
 
 // An assembly of linked designs: each rolls back along its own steps, which
 // follow its insert step in the timeline, and before that step it isn't
 // there at all.
-function withLinks(design) {
+function withLinks(design, crew) {
     const parts = design.links.map((link) => {
-        const own = withHistory({
+        const own = rolling({
             components: design.components.slice(link.first, link.first + link.count),
             timeline: link.design.timeline || [],
             brepHistory: link.design.brepHistory,
             componentHistories: link.design.componentHistories,
             componentSections: link.design.componentSections,
-        });
+        }, crew);
         return { link, own, components: new Set(design.components.slice(link.first, link.first + link.count)) };
     });
-    design.rollback = async (count) => {
+    const rollback = async (count) => {
         const done = design.timeline.slice(0, count);
         const bodies = [];
         const replaced = new Set();
@@ -109,7 +178,7 @@ function withLinks(design) {
                 for (const component of components) for (const body of component.bodies) replaced.add(body);
                 continue;
             }
-            if (steps >= (link.design.timeline || []).length || !own.rollback) continue;
+            if (steps >= (link.design.timeline || []).length || !own) continue;
             const state = await own.rollback(steps);
             if (!state.bodies) { if (state.note) notes.push(state.note); continue; }
             for (const { component, body } of state.bodies) bodies.push({ component: component + link.first, body });
@@ -118,6 +187,15 @@ function withLinks(design) {
         }
         return { bodies, replaces: (body) => replaced.has(body), note: notes[0] || null };
     };
-    design.rollbackLive = true;
-    return design;
+    return {
+        size: parts.reduce((sum, { own }) => sum + (own?.size || 0), 0),
+        forget: () => { for (const { own } of parts) own?.forget(); },
+        rollback,
+        // Which of its own steps each is at isn't worked out: its last but
+        // one is where most of the timeline finds it.
+        open: async () => {
+            const each = await Promise.all(parts.map(({ own }) => own?.open().catch((error) => { if (error.stopped) throw error; return null; })));
+            return () => each.forEach((meshAhead, k) => meshAhead?.(likely((parts[k].link.design.timeline || []).length).slice(0, 1)));
+        },
+    };
 }

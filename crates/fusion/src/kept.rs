@@ -64,12 +64,14 @@ impl Kept {
         Some(entry.face.clone())
     }
 
-    fn keep(&mut self, key: Vec<u64>, face: Face) {
+    /// `spare` is for a face nobody has asked for yet, which only takes room
+    /// that is free.
+    fn keep(&mut self, key: Vec<u64>, face: Face, spare: bool) {
         let bytes = EACH + key.capacity() * 8 + face.as_ref().map_or(0, |f| (f.triangles.capacity() + f.normals.capacity()) * 4);
         if self.full {
             return;
         }
-        if self.bytes + bytes > self.limit && !self.make_room(bytes) {
+        if self.bytes + bytes > self.limit && (spare || !self.make_room(bytes)) {
             self.full = true;
             return;
         }
@@ -139,8 +141,13 @@ pub fn find(key: &[u64]) -> Option<Face> {
     KEPT.with_borrow_mut(|k| k.find(key))
 }
 
-pub fn keep(key: Vec<u64>, face: Face) {
-    KEPT.with_borrow_mut(|k| k.keep(key, face))
+pub fn keep(key: Vec<u64>, face: Face, spare: bool) {
+    KEPT.with_borrow_mut(|k| k.keep(key, face, spare))
+}
+
+/// Whether there was no room for a face of the state being meshed.
+pub fn full() -> bool {
+    KEPT.with_borrow(|k| k.full)
 }
 
 /// A file was closed: its faces go.
@@ -166,7 +173,7 @@ mod tests {
         for turn in 0..50u64 {
             k.turn();
             for n in 0..10 {
-                k.keep(vec![1, turn, n], face(250));
+                k.keep(vec![1, turn, n], face(250), false);
                 assert!(k.bytes <= k.limit);
             }
             assert_eq!(k.bytes, counted(&k));
@@ -180,21 +187,36 @@ mod tests {
         let mut k = Kept::new(100_000);
         k.turn();
         for n in 0..1000 {
-            k.keep(vec![1, n], face(250));
+            k.keep(vec![1, n], face(250), false);
         }
         assert!(k.bytes <= k.limit && k.bytes > k.limit / 2);
         assert!(k.find(&[1, 0]).is_some() && k.find(&[1, 999]).is_none());
         k.turn();
-        k.keep(vec![1, 999], face(250));
+        k.keep(vec![1, 999], face(250), false);
         assert!(k.find(&[1, 999]).is_some());
+    }
+
+    #[test]
+    fn a_spare_face_pushes_nothing_out() {
+        let mut k = Kept::new(100_000);
+        k.turn();
+        for n in 0..50 {
+            k.keep(vec![1, n], face(250), false);
+        }
+        k.turn();
+        for n in 50..200 {
+            k.keep(vec![1, n], face(250), true);
+        }
+        assert!(k.full && k.bytes <= k.limit);
+        assert!(k.find(&[1, 0]).is_some() && k.find(&[1, 50]).is_some() && k.find(&[1, 199]).is_none());
     }
 
     #[test]
     fn closing_a_file_drops_only_its_faces() {
         let mut k = Kept::new(100_000);
         k.turn();
-        k.keep(vec![1, 7], face(10));
-        k.keep(vec![2, 7], None);
+        k.keep(vec![1, 7], face(10), false);
+        k.keep(vec![2, 7], None, false);
         k.forget(1);
         assert!(k.find(&[1, 7]).is_none() && k.find(&[2, 7]).is_some());
         k.forget(2);

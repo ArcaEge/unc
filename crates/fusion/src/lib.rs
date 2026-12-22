@@ -15,13 +15,15 @@
 //! would have thrown, a function here returns Err, and the caller does
 //! what the JavaScript's caller did with the exception.
 
+pub use jobs::{mesh_apart, numbers_of};
+use jobs::{Job, Recipe, Splines};
 use unc_geometry::faces::*;
-use unc_geometry::mesh::{self, Helix, Shape, Surface};
+use unc_geometry::mesh::Helix;
+mod jobs;
 mod kept;
 
 use unc_geometry::{jmax, jmin, truthy, V3};
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::f64::consts::PI;
 
 #[link(wasm_import_module = "env")]
@@ -95,17 +97,17 @@ pub struct Sab {
     body: Vec<u8>,
     history: Option<History>,
     /// Spline surfaces made so far, by the token their spline starts at.
-    splines: HashMap<u32, Option<SplineSurface>>,
+    splines: Splines,
     /// The file's name among the faces kept (see kept.rs).
     file: u32,
+    /// The state being meshed bit by bit (walk() to finish()).
+    walking: Option<Walk>,
 }
 
 impl Drop for Sab {
     fn drop(&mut self) {
         kept::forget(self.file);
-        for s in self.splines.values().flatten() {
-            unc_geometry::drop_surface(s.handle);
-        }
+        jobs::drop_splines(&self.splines);
     }
 }
 
@@ -133,6 +135,12 @@ pub fn read(bytes: &[u8]) -> Option<Sab> {
     } else {
         return None;
     };
+    // The records take ten times the file's room or more, taken a little at
+    // a time, and each time the module's memory grows is slow. So it is grown
+    // once, by asking for it all and letting it go to be used below.
+    let mut room: Vec<u8> = Vec::new();
+    let _ = room.try_reserve_exact(bytes.len().saturating_mul(9));
+    drop(std::hint::black_box(room));
     let size = if wide { 8 } else { 4 };
     let mut names = HashMap::new();
     let mut strs = Vec::new();
@@ -278,7 +286,8 @@ pub fn read(bytes: &[u8]) -> Option<Sab> {
         s_intcurve,
         body: Vec::new(),
         history: None,
-        splines: HashMap::new(),
+        splines: Splines::new(),
+        walking: None,
         file: kept::name_file(),
     };
     sab.recs = sab.with_subtypes(&runs);
@@ -473,6 +482,18 @@ impl Sab {
     /// The design's bodies (readBrepBodies) or, with a history, the model's
     /// at state `number` (readBrepHistory's `at`).
     pub fn bodies(&mut self, number: Option<f64>) -> R<Vec<Option<Body>>> {
+        self.walk(number, false)?;
+        while self.mesh_one() {}
+        self.finish()
+    }
+
+    /// Finds the bodies and their faces, all but the meshing: how many faces
+    /// are left to mesh. They are meshed by mesh_one(), or handed out by
+    /// lend() and brought back by take() or give_back(); then finish() puts
+    /// the bodies together. `spare` is for a state meshed ahead, in case it
+    /// is asked for: only its faces matter, as long as there is room for them.
+    pub fn walk(&mut self, number: Option<f64>, spare: bool) -> R<usize> {
+        self.walking = None;
         let (indices, finished): (Vec<usize>, Option<Vec<usize>>) = match number {
             None => {
                 let end = (0..self.recs.len()).find(|&r| self.type_of(&Rec::Real(r, 0)).windows(7).any(|w| w == b"History")).unwrap_or(self.recs.len());
@@ -501,15 +522,80 @@ impl Sab {
         };
         let view = View { number };
         kept::turn();
-        let mut out = Vec::with_capacity(indices.len());
+        let mut jobs = Vec::new();
+        let mut bodies = Vec::with_capacity(indices.len());
         for &index in &indices {
-            let mut body = self.body_of(&view, index as f64)?;
+            let mut body = self.body_of(&view, index as f64, &mut jobs)?;
             if let (Some(b), Some(f)) = (body.as_mut(), finished.as_ref()) {
                 b.finished = f.iter().position(|&x| x == index).map(|x| x as f64).unwrap_or(-1.0);
             }
-            out.push(body);
+            bodies.push(body);
         }
-        Ok(out)
+        let count = jobs.len();
+        self.walking = Some(Walk { bodies, made: vec![None; count], jobs, next: 0, end: count, keep: number.is_some(), spare });
+        Ok(count)
+    }
+
+    /// Meshes the next face that nobody has: false when there is none.
+    pub fn mesh_one(&mut self) -> bool {
+        let Some(w) = self.walking.as_mut() else { return false };
+        while w.next < w.end {
+            w.next += 1;
+            if let Some(job) = w.jobs[w.next - 1].take() {
+                w.done(w.next - 1, job.mesh(&mut self.splines).unwrap_or(None), job.key);
+                if w.spare && kept::full() {
+                    w.end = w.next;
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Writes out faces for someone else to mesh, from the last one back,
+    /// till they are about `weight` of work: the first one's number and how
+    /// many they are. None are left when that is 0.
+    pub fn lend(&mut self, weight: usize, out: &mut Vec<u8>) -> (usize, usize) {
+        let Some(w) = self.walking.as_mut() else { return (0, 0) };
+        let to = w.end;
+        let mut total = 0;
+        while w.end > w.next && total < weight {
+            w.end -= 1;
+            total += w.jobs[w.end].as_ref().map_or(0, Job::weight);
+        }
+        let mut words = Vec::new();
+        w.jobs[w.end..to].iter().flatten().for_each(|job| job.write(&mut words));
+        out.extend(words.iter().flat_map(|x| x.to_le_bytes()));
+        (w.end, to - w.end)
+    }
+
+    /// Takes the answer to faces lent. Any that didn't come back whole are
+    /// meshed here.
+    pub fn take(&mut self, first: usize, count: usize, answer: &[u8]) {
+        let Some(w) = self.walking.as_mut() else { return };
+        let mut faces = jobs::read_answer(answer, count).unwrap_or_default().into_iter();
+        for k in first..(first + count).min(w.jobs.len()) {
+            let face = faces.next().flatten();
+            let Some(job) = w.jobs[k].take() else { continue };
+            let face = face.unwrap_or_else(|| job.mesh(&mut self.splines).unwrap_or(None));
+            w.done(k, face, job.key);
+        }
+    }
+
+    /// About how much work is left that isn't lent (see Job::weight).
+    pub fn left(&self) -> usize {
+        self.walking.as_ref().map_or(0, |w| w.jobs[w.next..w.end].iter().flatten().map(Job::weight).sum())
+    }
+
+    /// The bodies, once every face is meshed.
+    pub fn finish(&mut self) -> R<Vec<Option<Body>>> {
+        let w = self.walking.take().ok_or(Thrown)?;
+        w.bodies.into_iter().map(|body| body.map(|b| b.finish(&w.made)).transpose()).collect()
+    }
+
+    /// Forgets the state being meshed, but not the faces it has so far.
+    pub fn leave(&mut self) {
+        self.walking = None;
     }
 
     pub fn states(&self) -> Option<&[f64]> {
@@ -796,7 +882,7 @@ impl Sab {
 
     /// The surface a straight line makes carried along a helix (a thread's
     /// flank), where the line runs straight out from or along the axis.
-    fn helix_surface(&self, rec: &Rec) -> Option<Face> {
+    fn helix_surface(&self, rec: &Rec) -> Option<Recipe> {
         let HelixDefinition { curve: helix, line, range } = self.read_helix(rec, self.s_helix_line)?;
         let [out, round, along] = line?;
         if round.abs() > 1e-6 || !(out.abs() > 1e-9 || along.abs() > 1e-9) {
@@ -806,17 +892,7 @@ impl Sab {
             [from, to, ..] => (from + to) / 2.0,
             _ => 0.0,
         };
-        Some(Face {
-            surface: Surface {
-                shape: Shape::Helix { helix, out, along, middle },
-                periodic: [false, false],
-                step: [angle_step(length3(helix.major)), f64::INFINITY],
-                outside: 0.0,
-            },
-            describe: Describe::Spline,
-            cone: None,
-            derived: true,
-        })
+        Some(Recipe::Helix(helix, out, along, middle))
     }
 
     /// readSplineSurface: the numbers kernels.spline() was given.
@@ -898,38 +974,28 @@ impl Sab {
     }
 
     /// splineSurfaceFor: the first "nubs"/"nurbs" surface written directly
-    /// inside the record's definition, made once per file.
-    fn spline_surface_for(&mut self, rec: &Rec) -> R<Option<SplineSurface>> {
+    /// inside the record's definition.
+    fn spline_surface_for(&self, rec: &Rec) -> Recipe {
         let len = self.rec_len(rec);
-        let Some(start) = (0..len).find(|&k| self.tok(rec, k).unwrap().0.tag == OPEN) else { return Ok(None) };
+        let Some(start) = (0..len).find(|&k| self.tok(rec, k).unwrap().0.tag == OPEN) else { return Recipe::None };
         let mut depth = 0i64;
         for k in start..len {
-            let (t, key) = self.tok(rec, k).unwrap();
+            let (t, name) = self.tok(rec, k).unwrap();
             if t.tag == OPEN {
                 depth += 1;
             } else if t.tag == CLOSE {
                 depth -= 1;
             } else if depth == 1 && t.tag == ID && (t.n as u32 == self.s_nubs || t.n as u32 == self.s_nurbs) && self.tok(rec, k + 4).is_some_and(|(x, _)| x.tag == I) {
-                if !self.splines.contains_key(&key) {
-                    let made = match self.read_spline_surface(rec, k) {
-                        Ok(numbers) => Some(spline_surface(&numbers)),
-                        Err(_) => None,
-                    };
-                    self.splines.insert(key, made);
-                }
-                return Ok(self.splines[&key]);
+                return self.read_spline_surface(rec, k).map_or(Recipe::None, |numbers| Recipe::Spline(name, numbers, false));
             }
         }
         // Not written out as a spline, but an extruded curve makes one.
-        let Some((name, key)) = self.tok(rec, start + 1) else { return Ok(None) };
-        if !self.is_id(name, self.s_extruded) {
-            return Ok(None);
+        match self.tok(rec, start + 1) {
+            Some((kind, name)) if self.is_id(kind, self.s_extruded) => {
+                self.read_extruded(rec, start).map_or(Recipe::None, |numbers| Recipe::Spline(name, numbers, true))
+            }
+            _ => Recipe::None,
         }
-        if !self.splines.contains_key(&key) {
-            let made = self.read_extruded(rec, start).map(|numbers| SplineSurface { derived: true, ..spline_surface(&numbers) });
-            self.splines.insert(key, made);
-        }
-        Ok(self.splines[&key])
     }
 
     /// The surface a B-spline curve makes extruded along a direction
@@ -981,25 +1047,20 @@ impl Sab {
     }
 
     /// surfaceOf.
-    fn surface_of(&mut self, view: &View, rec: &Rec) -> R<Option<Face>> {
+    fn surface_of(&self, view: &View, rec: &Rec) -> R<Recipe> {
         let ty = self.type_of(rec);
         let vectors = self.vectors(rec);
         let numbers = self.values(view, rec, D);
         let v = |k: usize| vectors.get(k).copied();
         let d = |k: usize| numbers.get(k).copied();
-        match &ty[..] {
-            b"plane-surface" => plane_surface(v(0), v(1), v(2)).map(Some),
-            b"cone-surface" => cone_surface(v(0), v(1), v(2), d(1).unwrap_or(0.0), d(2).unwrap_or(1.0)).map(Some),
-            b"sphere-surface" => sphere_surface(v(0), d(0).map(f64::abs).unwrap_or(f64::NAN), v(1), v(2)).map(Some),
-            b"torus-surface" => torus_surface(v(0), v(1), v(2), d(0).unwrap_or(f64::NAN), d(1).unwrap_or(f64::NAN), None).map(Some),
-            b"spline-surface" => {
-                if let Some(helix) = self.helix_surface(rec) {
-                    return Ok(Some(helix));
-                }
-                Ok(self.spline_surface_for(rec)?.map(Face::spline))
-            }
-            _ => Ok(None),
-        }
+        Ok(match &ty[..] {
+            b"plane-surface" => Recipe::Plane(v(0), v(1), v(2)),
+            b"cone-surface" => Recipe::Cone(v(0), v(1), v(2), d(1).unwrap_or(0.0), d(2).unwrap_or(1.0)),
+            b"sphere-surface" => Recipe::Sphere(v(0), d(0).map(f64::abs).unwrap_or(f64::NAN), v(1), v(2)),
+            b"torus-surface" => Recipe::Torus(v(0), v(1), v(2), d(0).unwrap_or(f64::NAN), d(1).unwrap_or(f64::NAN)),
+            b"spline-surface" => self.helix_surface(rec).unwrap_or_else(|| self.spline_surface_for(rec)),
+            _ => Recipe::None,
+        })
     }
 
     // ---------- faces ----------
@@ -1121,72 +1182,33 @@ impl Sab {
         Ok(loops)
     }
 
-    /// tessellateFace: the face's triangles, placed, and what it lies on.
-    /// A face of a history's state may be one meshed for another state.
-    fn tessellate_face(&mut self, view: &View, face: &Rec, edges: &mut EdgeCache, mv: &Option<Move>) -> R<kept::Face> {
+    /// tessellateFace, but for the meshing: a face meshed for another state
+    /// of the history, or all it takes to mesh it.
+    fn face_of(&self, view: &View, face: &Rec, edges: &mut EdgeCache, mv: &Option<Move>, jobs: &mut Vec<Option<Job>>) -> R<Slot> {
         let fp = self.values(view, face, P);
         let surface_rec = self.rec(view, fp.get(6).copied());
         let loops = self.face_loops(view, face, edges)?;
         if loops.is_empty() {
-            return Ok(None);
+            return Ok(Slot::Done(None));
         }
-        let key = view.number.map(|_| self.face_key(&surface_rec, mv, &loops));
-        if let Some(found) = key.as_ref().and_then(|key| kept::find(key)) {
-            return Ok(found);
-        }
-        let flat: Vec<V3> = loops.iter().flatten().copied().collect();
-        let mut face = match surface_rec {
-            Some(rec) => self.surface_of(view, &rec)?,
-            None => None,
+        // A surface's record is never written over, so where it is stands for
+        // what it says.
+        let place = match surface_rec {
+            Some(Rec::Real(r, from)) => [r as u64, from as u64],
+            _ => [u64::MAX; 2],
         };
-        // One the boundary doesn't lie on (to 0.01 mm) was misread.
-        if face.as_ref().is_some_and(|f| f.derived && !flat.iter().all(|&p| f.surface.holds(p, 1e-3))) {
-            face = None;
-        }
-        if face.is_none() {
-            face = sphere_through(&flat)?;
-        }
-        if let Some(f) = face.as_mut() {
-            f.fit(&flat);
-        }
-        let piece = mesh::mesh_face(face.as_ref().map(|f| &f.surface), &loops).map_err(|_| Thrown)?;
-        let meshed = match piece {
-            None => None,
-            Some(p) => Some(Rc::new(kept::Meshed {
-                triangles: place(mv, &p.positions, false)?,
-                normals: place(mv, &p.normals, true)?,
-                lies_on: face.as_ref().map(|f| f.describe()).unwrap_or(Describe::None),
-            })),
-        };
-        if let Some(key) = key {
-            kept::keep(key, meshed.clone());
-        }
-        Ok(meshed)
-    }
-
-    /// All that a face's mesh is made from (see kept.rs). A surface's record
-    /// is never written over, so where it is stands for what it says.
-    fn face_key(&self, surface: &Option<Rec>, mv: &Option<Move>, loops: &[Vec<V3>]) -> Vec<u64> {
-        let points: usize = loops.iter().map(|ring| 1 + 3 * ring.len()).sum();
-        let mut key = Vec::with_capacity(points + 21);
-        key.push(self.file as u64);
-        match surface {
-            Some(Rec::Real(r, from)) => key.extend([*r as u64, *from as u64]),
-            _ => key.extend([u64::MAX; 2]),
-        }
-        key.push(mv.is_some() as u64);
-        if let Some(m) = mv {
-            for row in [m.x, m.y, m.z, m.t] {
-                key.push(row.is_some() as u64);
-                key.extend(row.unwrap_or_default().map(f64::to_bits));
+        let key = jobs::key_of(self.file, place, mv, &loops);
+        if view.number.is_some() {
+            if let Some(found) = kept::find(&key) {
+                return Ok(Slot::Done(found));
             }
-            key.push(m.scale.to_bits());
         }
-        for ring in loops {
-            key.push(ring.len() as u64);
-            key.extend(ring.iter().flatten().map(|x| x.to_bits()));
-        }
-        key
+        let recipe = match surface_rec {
+            Some(rec) => self.surface_of(view, &rec)?,
+            None => Recipe::None,
+        };
+        jobs.push(Some(Job { key, recipe }));
+        Ok(Slot::Job(jobs.len() - 1))
     }
 
     // ---------- bodies ----------
@@ -1283,36 +1305,93 @@ impl Sab {
     }
 
     /// One entry of bodiesOf.
-    fn body_of(&mut self, view: &View, index: f64) -> R<Option<Body>> {
+    fn body_of(&self, view: &View, index: f64, jobs: &mut Vec<Option<Job>>) -> R<Option<Outline>> {
         let faces = self.body_faces(view, index)?;
         if faces.is_empty() {
             return Ok(None);
         }
         let mv = self.body_transform(view, index)?;
+        if let Some(m) = &mv {
+            // (Even one with nothing to place fails with a broken transform.)
+            m.at([0.0, 0.0, 0.0])?;
+        }
         let mut edges = EdgeCache { index: HashMap::new(), list: Vec::new() };
-        let mut triangles: Vec<f32> = Vec::new();
-        // (Placing no normals still fails where the transform is broken.)
-        let mut normals: Vec<f32> = place(&mv, &[], true)?;
+        let slots = faces
+            .iter()
+            .map(|&face| self.need(view, Some(face)).and_then(|rec| self.face_of(view, &rec, &mut edges, &mv, jobs)).unwrap_or(Slot::Done(None)))
+            .collect();
+        let materials = faces.iter().map(|&f| self.material_of(view, f)).collect();
+        Ok(Some(Outline { mv, slots, edges: edges.list, materials, finished: f64::NAN }))
+    }
+}
+
+/// A state part-way: its bodies, and the faces still to mesh.
+struct Walk {
+    bodies: Vec<Option<Outline>>,
+    jobs: Vec<Option<Job>>,
+    /// The meshed faces, by their job's number.
+    made: Vec<kept::Face>,
+    /// Which jobs nobody has yet.
+    next: usize,
+    end: usize,
+    keep: bool,
+    spare: bool,
+}
+
+impl Walk {
+    fn done(&mut self, k: usize, face: kept::Face, key: Vec<u64>) {
+        if self.keep {
+            kept::keep(key, face.clone(), self.spare);
+        }
+        if !self.spare {
+            self.made[k] = face;
+        }
+    }
+}
+
+/// A face: one there is, or the number of the job that makes it.
+enum Slot {
+    Done(kept::Face),
+    Job(usize),
+}
+
+/// A body but for its faces' triangles.
+struct Outline {
+    mv: Option<Move>,
+    slots: Vec<Slot>,
+    edges: Vec<Vec<V3>>,
+    materials: Vec<Option<Vec<u8>>>,
+    finished: f64,
+}
+
+impl Outline {
+    fn finish(self, made: &[kept::Face]) -> R<Body> {
+        let mv = self.mv;
+        let faces: Vec<kept::Face> = self.slots.into_iter().map(|slot| match slot {
+            Slot::Done(face) => face,
+            Slot::Job(k) => made[k].clone(),
+        }).collect();
+        let mut triangles = Vec::with_capacity(faces.iter().flatten().map(|f| f.triangles.len()).sum());
+        let mut normals = Vec::with_capacity(faces.iter().flatten().map(|f| f.normals.len()).sum());
         let mut face_starts = Vec::with_capacity(faces.len());
+        // What each face lies on, placed as the body is.
         let mut surfaces = Vec::with_capacity(faces.len());
-        for &face in &faces {
-            let piece = match self.need(view, Some(face)) {
-                Ok(rec) => self.tessellate_face(view, &rec, &mut edges, &mv).unwrap_or(None),
-                Err(_) => None,
-            };
+        for face in &faces {
             face_starts.push((triangles.len() / 9) as u32);
-            match piece {
-                Some(p) => {
-                    surfaces.push(p.lies_on);
-                    triangles.extend_from_slice(&p.triangles);
-                    normals.extend_from_slice(&p.normals);
-                }
-                None => surfaces.push(Describe::None),
-            }
+            let Some(p) = face else {
+                surfaces.push(Describe::None);
+                continue;
+            };
+            surfaces.push(match (&mv, p.lies_on) {
+                (Some(m), s) if !matches!(s, Describe::None) => s.moved(m)?,
+                (_, s) => s,
+            });
+            triangles.extend_from_slice(&p.triangles);
+            normals.extend_from_slice(&p.normals);
         }
         let mut edge_points = Vec::new();
         let mut edge_starts = Vec::new();
-        for points in &edges.list {
+        for points in &self.edges {
             if points.len() < 2 {
                 continue;
             }
@@ -1322,27 +1401,17 @@ impl Sab {
                 edge_points.extend_from_slice(&points[k + 1]);
             }
         }
-        // What each face lies on, placed as the body is.
-        let mut placed = Vec::with_capacity(surfaces.len());
-        for s in surfaces {
-            placed.push(match (&mv, s) {
-                (Some(m), s) if !matches!(s, Describe::None) => s.moved(m)?,
-                (_, s) => s,
-            });
-        }
-        let edges_out = place(&mv, &edge_points, false)?;
-        let materials = faces.iter().map(|&f| self.material_of(view, f)).collect();
-        Ok(Some(Body {
-            surfaces: placed,
+        Ok(Body {
+            surfaces,
             triangles,
             normals,
             face_starts,
-            edges: edges_out,
+            edges: place(&mv, &edge_points, false)?,
             edge_starts,
             faces: faces.len(),
-            materials,
-            finished: f64::NAN,
-        }))
+            materials: self.materials,
+            finished: self.finished,
+        })
     }
 }
 

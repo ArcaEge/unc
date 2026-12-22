@@ -1,7 +1,6 @@
 //! Fusion's exact geometry (the unc-fusion crate).
 
 use crate::buffers::*;
-use unc_geometry::faces;
 
 static mut SABS: Vec<Option<Box<unc_fusion::Sab>>> = Vec::new();
 
@@ -54,12 +53,97 @@ pub extern "C" fn sab_states(handle: usize) -> i32 {
 pub extern "C" fn sab_bodies(handle: usize, state: u32, number: f64) -> i32 {
     unsafe {
         let Some(sab) = SABS.get_mut(handle).and_then(|s| s.as_mut()) else { return 0 };
-        let Ok(bodies) = sab.bodies(if state != 0 { Some(number) } else { None }) else { return 0 };
+        give(sab.bodies(if state != 0 { Some(number) } else { None }).ok())
+    }
+}
+
+/// Starts on the model at state `number`: about how much work its faces are
+/// to mesh, or -1 where the file's records don't make sense. The calls below
+/// mesh them a few at a time, here or in other workers, and sab_finish gives
+/// the bodies. With `spare` only the faces are wanted, for later.
+#[no_mangle]
+pub extern "C" fn sab_walk(handle: usize, number: f64, spare: i32) -> f64 {
+    unsafe {
+        let Some(sab) = sab(handle) else { return -1.0 };
+        sab.walk(Some(number), spare != 0).map_or(-1.0, |_| sab.left() as f64)
+    }
+}
+
+/// Meshes up to `count` faces: whether that was all but those lent.
+#[no_mangle]
+pub extern "C" fn sab_mesh(handle: usize, count: usize) -> i32 {
+    unsafe {
+        let Some(sab) = sab(handle) else { return 1 };
+        (0..count).any(|_| !sab.mesh_one()) as i32
+    }
+}
+
+/// Writes about `weight` of work into `text` for another module's
+/// faces_mesh: how many faces, with the first one's number and the work left
+/// in `result`.
+#[no_mangle]
+pub extern "C" fn sab_lend(handle: usize, weight: usize) -> i32 {
+    unsafe {
+        let Some(sab) = sab(handle) else { return 0 };
+        TEXT = Vec::new();
+        let (first, count) = sab.lend(weight, &mut TEXT);
+        RESULT = vec![first as f64, sab.left() as f64];
+        count as i32
+    }
+}
+
+/// Takes faces lent back, meshed: faces_mesh's answer is in `bytes`. With no
+/// bytes they are meshed here.
+#[no_mangle]
+pub extern "C" fn sab_take(handle: usize, first: usize, count: usize) {
+    unsafe {
+        let answer = std::mem::take(&mut BYTES);
+        if let Some(sab) = sab(handle) {
+            sab.take(first, count, &answer);
+        }
+    }
+}
+
+/// The state's bodies, once all its faces are meshed, as sab_bodies gives
+/// them.
+#[no_mangle]
+pub extern "C" fn sab_finish(handle: usize) -> i32 {
+    unsafe { give(sab(handle).and_then(|sab| sab.finish().ok())) }
+}
+
+/// Leaves the state part-way. The faces meshed so far are kept.
+#[no_mangle]
+pub extern "C" fn sab_leave(handle: usize) {
+    unsafe {
+        if let Some(sab) = sab(handle) {
+            sab.leave();
+        }
+    }
+}
+
+/// Meshes the faces in `bytes` (sab_lend's), the answer in `text`.
+#[no_mangle]
+pub extern "C" fn faces_mesh() {
+    unsafe {
+        TEXT = Vec::new();
+        TEXT = unc_fusion::mesh_apart(&std::mem::take(&mut BYTES));
+    }
+}
+
+unsafe fn sab(handle: usize) -> Option<&'static mut unc_fusion::Sab> {
+    unsafe { SABS.get_mut(handle).and_then(|s| s.as_deref_mut()) }
+}
+
+fn give(bodies: Option<Vec<Option<unc_fusion::Body>>>) -> i32 {
+    unsafe {
+        let Some(bodies) = bodies else { return 0 };
         RESULT = vec![bodies.len() as f64];
         FLOATS = Vec::new();
+        FLOATS.reserve_exact(bodies.iter().flatten().map(|b| b.triangles.len() + b.normals.len() + b.edges.len()).sum());
         WHOLES = Vec::new();
         TEXT = Vec::new();
-        for body in &bodies {
+        for body in bodies {
+            // (Each is let go of once it is written out.)
             let Some(b) = body else {
                 RESULT.push(0.0);
                 continue;
@@ -80,18 +164,7 @@ pub extern "C" fn sab_bodies(handle: usize, state: u32, number: f64) -> i32 {
             WHOLES.extend_from_slice(&b.face_starts);
             WHOLES.extend_from_slice(&b.edge_starts);
             for s in &b.surfaces {
-                use faces::Describe as D;
-                let nan = f64::NAN;
-                let row: [f64; 9] = match *s {
-                    D::None => [0.0, nan, nan, nan, nan, nan, nan, nan, nan],
-                    D::Plane { point: p, normal: n } => [1.0, p[0], p[1], p[2], n[0], n[1], n[2], nan, nan],
-                    D::Cylinder { point: p, axis: a, radius } => [2.0, p[0], p[1], p[2], a[0], a[1], a[2], radius, nan],
-                    D::Cone { point: p, axis: a, angle } => [3.0, p[0], p[1], p[2], a[0], a[1], a[2], angle, nan],
-                    D::Sphere { point: p, radius } => [4.0, p[0], p[1], p[2], nan, nan, nan, radius, nan],
-                    D::Torus { point: p, axis: a, major, minor } => [5.0, p[0], p[1], p[2], a[0], a[1], a[2], major, minor],
-                    D::Spline => [6.0, nan, nan, nan, nan, nan, nan, nan, nan],
-                };
-                RESULT.extend_from_slice(&row);
+                RESULT.extend(unc_fusion::numbers_of(s));
             }
             for m in &b.materials {
                 match m {

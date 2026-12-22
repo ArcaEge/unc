@@ -12,10 +12,11 @@
 // not parse is skipped, and a design with no mesh cache or no timeline says so
 // rather than failing. It needs no page, so it can run outside a browser.
 
+import { later } from '../../core/background.js';
 import { listZip, unzipEntry } from '../../core/zip.js';
 import { entryEnding } from './bytes.js';
 import { linkTimelines, placeReferences, readDesign } from './design.js';
-import { withHistory } from './rollback.js';
+import { getReady, withHistory } from './rollback.js';
 
 const utf8 = new TextDecoder();
 
@@ -66,7 +67,9 @@ export const fusion = {
         '.f3d': { label: 'Fusion', tier: 'native' },
         '.f3z': { label: 'Fusion', tier: 'native' },
     },
-    async open({ buffer }) {
-        return withHistory(await readFusionFile(buffer));
+    async open({ buffer }, { signal } = {}) {
+        const design = withHistory(await readFusionFile(buffer));
+        later((left) => getReady(design, left), signal);
+        return design;
     },
 };

@@ -108,7 +108,7 @@ Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/c
 - `timeline`: the steps, each with `name`, `kind` (`extrude`, `fillet`, …, for picking an icon), `title`, `settings` as label and value, and `parameters` with `label` and `expression`.
 - `upAxis`, `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.
 
-Call `design.dispose()` when it has one and you are done with the design. It stops workers kept for rolling back.
+Call `design.dispose()` when it has one and you are done with the design. It stops the workers kept for rolling back and frees their memory, which can be a gigabyte for a very big Fusion design.
 
 ### Rolling back
 

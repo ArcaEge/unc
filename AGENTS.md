@@ -30,7 +30,7 @@ After changing anything in `crates/`, run `npm run build` before testing.
 - **Files used by a `*worker.js` have only relative imports.** Import maps don't work in workers.
 - **No page code.** No DOM, no HTML and no status wording. Report progress as `{ stage, ... }` events. Error messages are the end of the sentence "Couldn't preview this file: …", in lower case, for a person who doesn't know the format.
 - **Keep results the same to the last bit** unless changing them is the point. Don't reorder sums, swap `Math.hypot` for `Math.sqrt`, or replace the Rust `js` helpers with `std` ones. Take a snapshot before and compare after.
-- **Kept faces must not go stale.** Meshing a Fusion face from anything new? Add it to `face_key` in `crates/fusion/src/lib.rs`.
+- **Kept faces must not go stale.** Meshing a Fusion face from anything new? Add it to `key_of` in `crates/fusion/src/jobs.rs`, and to `Recipe` there if it comes from the surface.
 - **Files are untrusted.** Check counts and offsets before using them, skip a record that doesn't parse, and never let a file decide a loop or an allocation without a limit.
 - Units inside unc are centimetres, except `meshExactPart`, which takes metres.
 - Service-specific formats that need a server (Onshape, for one) are plugins in the project that has that server, not here.

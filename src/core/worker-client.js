@@ -1,8 +1,9 @@
 // Asking a worker things and waiting for its answers. The worker is started
 // with the first ask and kept. `start` makes it, so that the format can name
 // its own script where bundlers see it: new Worker(new URL('./x.js',
-// import.meta.url), { type: 'module' }).
-export function workerClient(start) {
+// import.meta.url), { type: 'module' }). `other` takes the messages that
+// answer nothing.
+export function workerClient(start, other = () => {}) {
     let worker = null;
     let asks = 0;
     const waiting = new Map();
@@ -12,11 +13,12 @@ export function workerClient(start) {
         worker.onmessage = ({ data }) => {
             const ask = waiting.get(data.id);
             waiting.delete(data.id);
-            if (!ask) return;
+            if (!ask) { other(data); return; }
             if (data.error) ask.reject(new Error(data.error)); else ask.resolve(data);
         };
         worker.onerror = (event) => {
             event.preventDefault?.();
+            other({ failed: true });
             for (const ask of waiting.values()) ask.reject(new Error('the history reader stopped'));
             waiting.clear();
             worker = null;
@@ -36,7 +38,16 @@ export function workerClient(start) {
             });
         },
         // A message with no answer.
-        tell(message) { worker?.postMessage(message); },
+        tell(message, transfer = []) { worker?.postMessage(message, transfer); },
+        // Ends the worker, and all that waits for it with `stopped` on the
+        // error. The next ask starts another.
+        stop() {
+            worker?.terminate();
+            worker = null;
+            const all = [...waiting.values()];
+            waiting.clear();
+            for (const ask of all) ask.reject(Object.assign(new Error('the history reader was stopped'), { stopped: true }));
+        },
     };
 }
 

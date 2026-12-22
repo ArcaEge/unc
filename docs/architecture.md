@@ -44,10 +44,16 @@ The module takes `sin`, `cos` and the rest from JavaScript, and the code keeps i
 
 ## Workers
 
-Fusion's and SolidWorks' histories are read in a worker each, since one state can take seconds. `core/worker-client.js` is the page's side of it. Where there are no workers (Node), the same code runs in place.
+Fusion's and SolidWorks' histories are read in workers, since one state can take seconds. `core/worker-client.js` is the page's side of it. Where there are no workers (Node), the same code runs in place.
+
+A Fusion design has a crew of its own (`formats/fusion/crew.js`). One worker reads the history and answers for it. When a state has a lot of faces to mesh, up to three more help, leaving a core for the page. They never see the file: each is lent some faces with all it takes to mesh them (`crates/fusion/src/jobs.rs`), so they need little memory. A helper that fails or doesn't answer is done without. `design.dispose()` ends the crew and gives its memory back.
+
+## Work done ahead
+
+Once a Fusion design is open and the page is idle, its history is read and the faces of a few likely steps are meshed, so that the first rollback is quick (`core/background.js`, `getReady` in `formats/fusion/rollback.js`). A rollback that is asked for goes first. Opening another file, calling off the opening or `dispose()` stops it. It is left out for big files on a device short of memory, and in Node.
 
 OpenCascade has a worker too, and up to two more while big FreeCAD shapes wait for it (`occt/mesher.js`), as far as the device has cores and memory for them. The first worker compiles OpenCascade and hands it to the others, so it is fetched once.
 
 ## What is kept
 
-Rolling a Fusion design back meshes only the faces a step changed. The rest come from the faces meshed for other steps, up to 128 MB of them for all open files, the least recently used going first (`crates/fusion/src/kept.rs`). A face is looked up by everything its mesh is made from, so a kept one is always the one that would have been made. Anything new that meshing a Fusion face depends on has to go into `face_key`.
+Rolling a Fusion design back meshes only the faces a step changed. The rest come from the faces meshed for other steps, up to 128 MB of them for all open files, the least recently used going first (`crates/fusion/src/kept.rs`). A face is looked up by everything its mesh is made from, so a kept one is always the one that would have been made. Anything new that meshing a Fusion face depends on has to go into `key_of` in `crates/fusion/src/jobs.rs`.

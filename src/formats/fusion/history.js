@@ -1,37 +1,16 @@
 // The bodies as they were at each step of the timeline.
 
-import { newestOnly, workerClient } from '../../core/worker-client.js';
-import { unzipEntry } from '../../core/zip.js';
-import { ready } from '../../kernels/module.js';
-import { readBrepHistory } from './brep.js';
 import { findUtf16 } from './bytes.js';
 import { place, rotate } from './scene.js';
 
-// A B-rep's history, read in a worker where the browser has them (a big
-// one takes seconds, and each state a while): its states, and a function
-// giving one state's bodies, as a promise.
-const client = workerClient(() => new Worker(new URL('./history-worker.js', import.meta.url), { type: 'module' }));
-async function openHistory(bytes) {
-    if (client.available) {
-        try {
-            const key = client.key();
-            const copy = bytes.slice();
-            const { states } = await client.ask({ kind: 'load', key, bytes: copy.buffer }, [copy.buffer]);
-            if (!states) return null;
-            // One state is worked on at a time; asked for others meanwhile
-            // (the timeline being dragged), only the newest waits its turn.
-            return { states, state: newestOnly(async (number) => (await client.ask({ kind: 'state', key, number })).bodies) };
-        } catch {
-            // A browser that can't start one reads it here.
-        }
-    }
-    await ready();
-    const at = readBrepHistory(bytes);
-    return at ? { states: at.states, state: async (number) => at(number) } : null;
-}
-
 // The biggest B-rep this reads its history from, unpacked.
 const HISTORY_LIMIT = 96 * 1048576;
+
+// The archive's entry with the design's B-rep and its history, or null.
+export function historyEntry(entries) {
+    const entry = [...entries.entries()].find(([name]) => /Breps\.BlobParts\/[^/]+\.smbh$/.test(name))?.[1];
+    return entry && entry.size <= HISTORY_LIMIT ? entry : null;
+}
 
 // The appearance a design's material record uses: the first appearance id
 // after the record's own (lower-case) id.
@@ -54,11 +33,11 @@ export function lookOf(bulk, id) {
 // The design's bodies at each step, from the modelling kernel's own undo
 // history kept with the B-rep: a function of a timeline feature's state
 // number giving that step's bodies, named and coloured as the finished
-// model's are, or null for a file without the history.
-export async function readHistoryOf(entries, component, records, entry = null, faceColour = () => null) {
-    entry ||= [...entries.entries()].find(([name]) => /Breps\.BlobParts\/[^/]+\.smbh$/.test(name))?.[1];
+// model's are, or null for a file without the history. The history is in the
+// archive's `entry`, and `crew` reads it (crew.js).
+export async function readHistoryOf(crew, entry, component, records, faceColour = () => null) {
     if (!entry || entry.size > HISTORY_LIMIT) return null;
-    const at = await openHistory(await unzipEntry(entry));
+    const at = await crew.open(entry);
     if (!at) return null;
     const byName = new Map(component.bodies.map((body) => [body.name, body]));
     // A component's B-rep is in its own coordinates; its occurrence places
@@ -121,17 +100,25 @@ export async function readHistoryOf(entries, component, records, entry = null, f
     // their faces' colours, so a face that ends up part of one (a pad that
     // becomes the track) is painted as that part is.
     let grid = null;
+    // The box is about 160 cells across, so a cell further off holds nothing.
+    const cell = (x, y, z) => {
+        const [i, j, k] = [x - grid.corner[0], y - grid.corner[1], z - grid.corner[2]];
+        return i >= 0 && j >= 0 && k >= 0 && i < 1024 && j < 1024 && k < 1024 ? (i * 1024 + j) * 1024 + k : -1;
+    };
     const paintFromFinished = (brep, triangles) => {
         if (!painted.length || !brep.faceStarts?.length) return null;
         if (!grid) {
             const all = boxOf(Float32Array.from(painted.flatMap(({ box }) => [box[0], box[1], box[2], box[3], box[4], box[5]])));
             const size = Math.max(all[3] - all[0], all[4] - all[1], all[5] - all[2]) / 160 || 1;
-            grid = { size, cells: new Map() };
+            // Cells are numbered from the box's corner, which none is before.
+            const corner = [0, 1, 2].map((a) => Math.floor(all[a] / size) - 1);
+            grid = { size, corner, cells: new Map() };
             for (const { body } of painted) {
                 const one = colorOf(body);
                 const q = body.triangles;
                 for (let k = 0; k < q.length; k += 9) {
-                    const key = [0, 1, 2].map((a) => Math.floor((q[k + a] + q[k + 3 + a] + q[k + 6 + a]) / 3 / size)).join(',');
+                    const at = (a) => Math.floor((q[k + a] + q[k + 3 + a] + q[k + 6 + a]) / 3 / size);
+                    const key = cell(at(0), at(1), at(2));
                     if (grid.cells.has(key)) continue;
                     grid.cells.set(key, body.colors ? [body.colors[k], body.colors[k + 1], body.colors[k + 2]] : one);
                 }
@@ -142,7 +129,8 @@ export async function readHistoryOf(entries, component, records, entry = null, f
             for (let r = 0; r <= 2; r++) {
                 for (let x = -r; x <= r; x++) for (let y = -r; y <= r; y++) for (let z = -r; z <= r; z++) {
                     if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) !== r) continue;
-                    const hit = grid.cells.get(`${c[0] + x},${c[1] + y},${c[2] + z}`);
+                    const at = cell(c[0] + x, c[1] + y, c[2] + z);
+                    const hit = at < 0 ? null : grid.cells.get(at);
                     if (hit) return hit;
                 }
             }
@@ -200,6 +188,7 @@ export async function readHistoryOf(entries, component, records, entry = null, f
         }];
     });
     stateAt.states = at.states;
+    stateAt.ahead = at.ahead;
     return stateAt;
 }
 
@@ -231,9 +220,12 @@ function colorOf(body) {
 function mostCommon(colors) {
     const counts = new Map();
     let best = null;
-    for (let k = 0; k < colors.length; k += 3) {
-        const key = `${colors[k]},${colors[k + 1]},${colors[k + 2]}`;
-        const n = (counts.get(key) || 0) + 1;
+    // A run of corners at a time, since a face's are all alike.
+    for (let k = 0; k < colors.length;) {
+        const from = k;
+        do k += 3; while (k < colors.length && colors[k] === colors[from] && colors[k + 1] === colors[from + 1] && colors[k + 2] === colors[from + 2]);
+        const key = `${colors[from]},${colors[from + 1]},${colors[from + 2]}`;
+        const n = (counts.get(key) || 0) + (k - from) / 3;
         counts.set(key, n);
         if (!best || n > counts.get(best)) best = key;
     }

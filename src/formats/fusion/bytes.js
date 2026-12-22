@@ -47,7 +47,13 @@ export function isTag(segment, at, digits) {
 // Where `text` is written in UTF-16 between `from` and `to`, or -1.
 export function findUtf16(bytes, text, from, to) {
     const end = Math.min(bytes.length, to) - text.length * 2;
-    for (let at = from; at <= end; at++) {
+    // The byte where the last letter would be says how far on the next place
+    // to look can be (Horspool's search): to where the text has that byte.
+    const last = text.length * 2 - 2;
+    const steps = new Uint8Array(256).fill(Math.min(255, Math.max(1, last + 1)));
+    if (last > 0) steps[0] = 1;
+    for (let k = 0; k < text.length - 1; k++) steps[text.charCodeAt(k) & 255] = Math.min(255, last - k * 2);
+    for (let at = from; at <= end; at += steps[bytes[at + last]]) {
         let k = 0;
         while (k < text.length && bytes[at + k * 2] === text.charCodeAt(k) && bytes[at + k * 2 + 1] === 0) k++;
         if (k === text.length) return at;

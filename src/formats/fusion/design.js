@@ -6,12 +6,15 @@ import { paintBodies, readAppearances, readAssetNames } from './appearances.js';
 import { entryEnding, findUtf16 } from './bytes.js';
 import { nameComponentSketches, nameComponents, readComponents } from './components.js';
 import { describeFaces, drawHiddenBodies, readBreps } from './exact.js';
-import { lookOf, readHistoryOf } from './history.js';
+import { historyEntry, lookOf, readHistoryOf } from './history.js';
 import { bodyRecords, nameBodies, nameSketches, readBodies, readBodyRecords, readRootName, readUpAxis } from './names.js';
 import { multiply, placeComponent, readScene } from './scene.js';
 import { attachParameters, readParameters, readTimeline } from './timeline.js';
 
 const utf8 = new TextDecoder();
+
+// A function that reads histories, with how many bytes they unpack to.
+const sized = (read, entries) => Object.assign(read, { size: entries.reduce((sum, entry) => sum + (entry?.size || 0), 0) });
 
 export async function readDesign(bytes) {
     const entries = listZip(bytes);
@@ -47,8 +50,8 @@ export async function readDesign(bytes) {
         // Each component's own history, from the B-rep file its record names.
         const histories = components.map((component) => (component.component?.brep ? entryEnding(entries, component.component.brep) : null));
         if (histories.some(Boolean)) {
-            componentHistories = () => Promise.all(components.map((component, k) => (histories[k]
-                ? readHistoryOf(entries, component, null, histories[k], faceColour).catch(() => null) : null)));
+            componentHistories = sized((crew) => Promise.all(components.map((component, k) => (histories[k]
+                ? readHistoryOf(crew, histories[k], component, null, faceColour).catch((error) => { if (error.stopped) throw error; return null; }) : null))), histories);
             componentSections = components.map((component) => component.component?.section ?? -1);
         }
     } else if (components && bulk) {
@@ -85,7 +88,8 @@ export async function readDesign(bytes) {
             };
         }
         nameSketches(components, timeline);
-        brepHistory = () => readHistoryOf(entries, root, records, null, faceColour);
+        const entry = historyEntry(entries);
+        brepHistory = sized((crew) => readHistoryOf(crew, entry, root, records, faceColour), [entry]);
     }
     const hiddenBodies = components ? components.flatMap((component) => component.hidden || []) : [];
     // The density of the design's physical material, in g/cm\u00b3.

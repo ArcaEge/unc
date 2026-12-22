@@ -7,6 +7,7 @@
 // kind of file.
 
 import { collection } from './core/collection.js';
+import { quiet } from './core/background.js';
 import { download, readLocal, sizeOf } from './core/download.js';
 import { readable } from './core/errors.js';
 import { finish } from './core/finish.js';
@@ -89,6 +90,7 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
     // beside this one, or null).
     async function open(source, options = {}) {
         const { signal } = options;
+        quiet();
         const ctx = context(options);
         const settle = (answer) => {
             signal?.throwIfAborted();

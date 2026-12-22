@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "unc-fusion"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "unc-geometry",
 ]
 
 [[package]]
 name = "unc-geometry"
-version = "0.1.0"
+version = "0.1.2"
 
 [[package]]
 name = "unc-parasolid"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "unc-geometry",
 ]
 
 [[package]]
 name = "unc-wasm"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "unc-fusion",
  "unc-geometry",

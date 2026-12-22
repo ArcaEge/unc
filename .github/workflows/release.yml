@@ -37,23 +37,19 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     permissions:
-      # Lets npm trust this workflow by the identity GitHub gives it, so that
-      # no token has to be kept (docs/building.md).
+      # npm trusts this workflow by the identity GitHub gives it, so there is
+      # no token to keep (docs/building.md).
       id-token: write
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v4
         with:
           name: unc
       - name: Publish to npm
         env:
           TAG: ${{ github.ref_name }}
-          # Only for the first version: npm can't trust a workflow for a
-          # package that doesn't exist yet. Empty once the secret is gone.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           version="${TAG#v}"
           file="./arcaege-unc-$version.tgz"

@@ -27,6 +27,40 @@ It answers with one of three things, told apart by `kind`:
 - `'collection'`: several things to choose from, such as a zip's files. Each entry has `path`, `size`, `encrypted`, `format` (`null` when unc can't read it), `bytes()` and `open(options)`. `suggested` is the one worth showing first, or `null`.
 - `'picture'`: only a picture (a SolidWorks drawing), as a `Blob`.
 
+### Files on this computer
+
+A `File` works as an address does, whether it comes from a picker or a drop, and nothing is uploaded:
+
+```js
+input.addEventListener('change', async () => {
+    const [file] = input.files;
+    const design = await unc.open(file);
+});
+canvas.addEventListener('dragover', (event) => event.preventDefault());
+canvas.addEventListener('drop', async (event) => {
+    event.preventDefault();
+    const design = await unc.open(event.dataTransfer.files[0]);
+});
+```
+
+When someone picks several files, such as an assembly and its parts, let unc find the others by name:
+
+```js
+const files = [...input.files];
+const sibling = async (name) => {
+    const found = files.find((file) => file.name.toLowerCase() === name.toLowerCase());
+    return found ? found.arrayBuffer() : null;
+};
+await unc.open(files[0], { sibling });
+```
+
+In Node, use a `file:` address, or read the file yourself and give its name:
+
+```js
+await unc.open(pathToFileURL('bracket.step'));
+await unc.open(await readFile('bracket.step'), { name: 'bracket.step' });
+```
+
 ### Progress
 
 `stage` is `downloading` (with `received` and `total`), `unpacking`, `reading`, `placing` (with `name`) or `meshing` (with `name`, `done` and `total`). unc gives facts and leaves the wording to you.

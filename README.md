@@ -12,6 +12,7 @@ import { createUnc } from 'unc';
 
 const unc = createUnc();
 const design = await unc.open('/files/bracket.f3d', { onProgress: console.log });
+// or a file someone picked: await unc.open(input.files[0])
 
 for (const component of design.components) {
     for (const body of component.bodies) draw(body.triangles, body.normals, body.color);

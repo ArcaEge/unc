@@ -1,8 +1,12 @@
 // unc.open: sources, archives, plugins, progress and calling it off.
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { createUnc } from '../src/index.js';
 import { mtl, objBox, stlBox, zipOf } from './files.js';
 
@@ -25,6 +29,24 @@ test('an address is downloaded, with progress', async (t) => {
     assert.deepEqual(events.at(-1), { stage: 'reading' });
     assert.equal(await unc.sizeOf(`${base}/a.stl`), bytes.length);
     await assert.rejects(unc.open(`${base}/gone.stl`), { message: "the file couldn't be fetched (404)" });
+});
+
+test('a file on this computer opens like an address', async (t) => {
+    const picked = await unc.open(new File([stlBox(MM)], 'picked box.stl'));
+    assert.equal(picked.name, 'picked box');
+    assert.equal((await unc.open(new File([zipOf({ 'a.stl': stlBox(MM) })], 'a.zip'))).entries.length, 1);
+
+    const parts = [new File([objBox(MM, 'paint.mtl')], 'box.obj'), new File([mtl()], 'paint.mtl')];
+    const sibling = async (name) => parts.find((file) => file.name === name)?.arrayBuffer() ?? null;
+    assert.deepEqual((await unc.open(parts[0], { sibling })).components[0].bodies[0].color, [1, 0, 0]);
+
+    const folder = await mkdtemp(join(tmpdir(), 'unc-'));
+    t.after(() => rm(folder, { recursive: true }));
+    const path = join(folder, 'on disk.stl');
+    await writeFile(path, stlBox(MM));
+    assert.equal((await unc.open(pathToFileURL(path))).name, 'on disk');
+    assert.equal((await unc.open(pathToFileURL(path).href)).name, 'on disk');
+    await assert.rejects(unc.open(pathToFileURL(join(folder, 'gone.stl'))), { message: "the file isn't there" });
 });
 
 test('an archive lists its files, suggests one and finds the ones beside it', async () => {

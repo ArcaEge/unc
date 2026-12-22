@@ -7,7 +7,7 @@
 // kind of file.
 
 import { collection } from './core/collection.js';
-import { download, sizeOf } from './core/download.js';
+import { download, readLocal, sizeOf } from './core/download.js';
 import { readable } from './core/errors.js';
 import { finish } from './core/finish.js';
 import { extensionOf, fileNameOf } from './core/names.js';
@@ -70,14 +70,17 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
 
     async function loadFrom(source, { onProgress = () => {}, signal }) {
         if (typeof source === 'function') return source(onProgress);
-        if (typeof source === 'string' || source instanceof URL) return download(String(source), onProgress, { signal });
+        if (typeof source === 'string' || source instanceof URL) {
+            const address = String(source);
+            return /^file:/i.test(address) ? readLocal(address) : download(address, onProgress, { signal });
+        }
         if (source instanceof ArrayBuffer) return source;
         if (ArrayBuffer.isView(source)) return new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice().buffer;
         if (typeof source?.arrayBuffer === 'function') return source.arrayBuffer();
-        throw new TypeError('unc.open takes an address, a Blob, a buffer or a { kind } a plugin reads');
+        throw new TypeError('unc.open takes an address, a File or Blob, a buffer or a { kind } a plugin reads');
     }
 
-    // Opens a file: an address, a Blob, a buffer, or { kind: 'plugin id', ... }
+    // Opens a file: an address, a File or Blob, a buffer, or { kind: 'plugin id', ... }
     // for a plugin that reads something other than files.
     //
     // Options: onProgress(event), signal (an AbortSignal), name (the file's

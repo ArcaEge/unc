@@ -23,6 +23,17 @@ export async function download(url, progress = () => {}, { signal, fetch = globa
     return bytes.buffer;
 }
 
+// A file on this computer, by its file: address. Node only: a page gets a
+// local file as a File, from a picker or a drop.
+export async function readLocal(url) {
+    const fs = 'node:fs/promises';
+    const { readFile } = await import(/* @vite-ignore */ /* webpackIgnore: true */ fs);
+    const bytes = await readFile(new URL(url)).catch((error) => {
+        throw new Error(error.code === 'ENOENT' ? "the file isn't there" : `the file couldn't be opened (${error.code || error.message})`);
+    });
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
 // How big a file is, without fetching it, or 0 where the server doesn't say.
 export async function sizeOf(url, { fetch = globalThis.fetch } = {}) {
     try {

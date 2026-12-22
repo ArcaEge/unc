@@ -125,6 +125,8 @@ export interface Body {
     color?: Vector | number[];
     /** RGB for each corner. */
     colors?: Float32Array;
+    /** 0 to 1, for a body one can see through. */
+    opacity?: number;
     hidden?: boolean;
     /** The program's own, in cm³ and cm². */
     volume?: number;

@@ -8,6 +8,32 @@
 // without one, follows a "…_physmat_aspects:" name.
 const latin1 = new TextDecoder('latin1');
 
+// Both files of an asset are kept in blocks of 128 bytes, each after the number
+// of the block that goes on from it (or -1) and how many bytes of it are used
+// (and a flag on the first of a record). This is the records on their own, as a
+// block can end in the middle of a number or a name.
+const BLOCK = 128;
+export function unblocked(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const count = (bytes.length - 16) / (BLOCK + 8);
+    if (count < 1 || !Number.isInteger(count) || view.getUint32(0, true) !== BLOCK + 8) return bytes;
+    const out = new Uint8Array(count * BLOCK);
+    const read = new Uint8Array(count);
+    let length = 0;
+    for (let first = 0; first < count; first++) {
+        for (let block = first; block >= 0 && block < count && !read[block];) {
+            read[block] = 1;
+            const at = 16 + block * (BLOCK + 8);
+            const used = view.getUint32(at + 4, true) & 0xffff;
+            if (used > BLOCK) return bytes;
+            out.set(bytes.subarray(at + 8, at + 8 + used), length);
+            length += used;
+            block = view.getInt32(at, true);
+        }
+    }
+    return out.slice(0, length);
+}
+
 function colourAfter(view, from) {
     for (let k = from; k + 32 <= Math.min(view.byteLength, from + 800); k++) {
         if (view.getFloat64(k + 24, true) !== 1) continue;
@@ -17,7 +43,28 @@ function colourAfter(view, from) {
     return null;
 }
 
-export function readAppearances(properties, into) {
+// An appearance's colour and how see-through it is, 0 to 1, from its Generic
+// record at `from`, for the two kinds whose current record doesn't lead with
+// its colour: what one can see through, and what is from Autodesk's cloud
+// library, where the colour's alpha is 0. Null for any other. The record's
+// fields sit at fixed places before and after its light filter, which is white
+// with an alpha of 1: a cutout of 1, a flag and the colour before it, and the
+// transparency after. (One with a picture for any of them is laid out
+// differently, and isn't read.)
+function genericAt(view, from) {
+    const at = (k) => (k + 8 <= view.byteLength ? view.getFloat64(k, true) : NaN);
+    for (let k = from; k < from + 700; k++) {
+        if (![0, 8, 16, 24].every((o) => at(k + o) === 1)) continue;
+        const [clear, alpha] = [at(k + 45), at(k - 100)];
+        const rgb = [-124, -116, -108].map((o) => at(k + o));
+        if (k - 133 < from || at(k - 133) !== 1 || !(clear >= 0 && clear <= 1) || (!clear && alpha !== 0) || !rgb.every((v) => v >= 0 && v <= 1)) return null;
+        return { clear, rgb };
+    }
+    return null;
+}
+
+export function readAppearances(file, into) {
+    const properties = unblocked(file);
     const view = new DataView(properties.buffer, properties.byteOffset, properties.byteLength);
     const text = latin1.decode(properties);
     for (const match of text.matchAll(/(Prism\w*|Generic)Schema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})(_Post2015)?/g)) {
@@ -26,6 +73,11 @@ export function readAppearances(properties, into) {
         if (known && (known.prism || !prism)) continue;
         const rgb = colourAfter(view, match.index + match[0].length);
         if (rgb) into.colours.set(match[2], { rgb, prism });
+    }
+    // Every appearance has a Generic record beside its current one.
+    for (const match of text.matchAll(/GenericSchema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})/g)) {
+        const generic = genericAt(view, match.index + match[0].length);
+        if (generic) into.colours.set(match[1], { ...generic, prism: true });
     }
     const material = text.indexOf('_physmat_aspects:');
     if (material >= 0 && !into.material) into.material = colourAfter(view, material);
@@ -66,8 +118,11 @@ export function readAppearances(properties, into) {
 // Each library appearance's name, from the asset's
 // AssetData/DefinitionIteratorProperties.bin: a schema name and a zero byte,
 // the asset's id twice (u32 length, then ASCII), a count of categories and
-// each one, then the name ("Steel - satin").
-export function readAssetNames(definitions, into) {
+// each one, then the name ("Steel - satin"). One from Autodesk's cloud library has
+// its name and its schema's in place of the ids, and its id only in the name of
+// its picture ("cloud/thumbnail/1/Prism-168.jpg").
+export function readAssetNames(file, into) {
+    const definitions = unblocked(file);
     const view = new DataView(definitions.buffer, definitions.byteOffset, definitions.byteLength);
     const text = latin1.decode(definitions);
     const ascii = (at) => {
@@ -80,6 +135,11 @@ export function readAssetNames(definitions, into) {
     for (const match of text.matchAll(/(Prism\w*|Generic)Schema\0/g)) {
         const id = ascii(match.index + match[0].length);
         const again = id && ascii(id.end);
+        if (again?.value === `${match[1]}Schema`) {
+            const picture = text.slice(again.end, again.end + 400).match(/cloud\/thumbnail\/[\w/]*?([\w-]+)\.\w+/);
+            if (picture && !into.lookNames.has(picture[1])) into.lookNames.set(picture[1], id.value);
+            continue;
+        }
         if (!again || again.value !== id.value) continue;
         const count = view.getUint32(again.end, true);
         if (count > 10) continue;
@@ -109,6 +169,9 @@ export function paintBodies(components, appearances) {
                 for (let v = from; v < to; v += 3) body.colors.set(rgb || [0.63, 0.63, 0.63], v);
             });
         }
+        // See-through only where every face is. Even clear glass shows a little.
+        const clear = Math.min(...body.faceAppearances.map((id) => appearances.colours.get(colourOf(id) ? id : body.appearance)?.clear || 0));
+        if (clear > 0 && clear <= 1) body.opacity = 1 - 0.7 * clear;
         delete body.faceAppearances;
         delete body.appearance;
     }

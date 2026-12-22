@@ -103,7 +103,7 @@ Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/c
 
 - `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies saved hidden with no shape). Positions are already applied, so everything draws where it is.
 - A body's `triangles` are unindexed, nine numbers each, with `normals` to match. `faceStarts` is the first triangle of each face, `edges` the outlines as line segments and `edgeStarts` the first segment of each edge.
-- `color` is one colour for the body; `colors`, where there is one, a colour for every corner.
+- `color` is one colour for the body; `colors`, where there is one, a colour for every corner. `opacity` is there for a body one can see through, such as glass.
 - A sketch's `lines` are segments, with `lineStarts` as for edges.
 - `timeline`: the steps, each with `name`, `kind` (`extrude`, `fillet`, …, for picking an icon), `title`, `settings` as label and value, and `parameters` with `label` and `expression`.
 - `upAxis`, `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.

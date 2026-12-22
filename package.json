@@ -1,10 +1,13 @@
 {
-  "name": "unc",
+  "name": "@arcaege/unc",
   "version": "0.1.0",
   "description": "UNified CAD file parsing library: give it a CAD file, get back meshes, the assembly, the timeline and measurements",
   "license": "GPL-3.0-only",
-  "repository": "github:ArcaEge/unc",
-  "private": true,
+  "repository": { "type": "git", "url": "git+https://github.com/ArcaEge/unc.git" },
+  "homepage": "https://github.com/ArcaEge/unc#readme",
+  "bugs": "https://github.com/ArcaEge/unc/issues",
+  "keywords": ["cad", "fusion", "freecad", "solidworks", "step", "stl", "3mf"],
+  "publishConfig": { "access": "public" },
   "type": "module",
   "exports": {
     ".": { "types": "./types/index.d.ts", "default": "./src/index.js" },
@@ -21,7 +24,6 @@
     "prepack": "node scripts/check.mjs"
   },
   "dependencies": { "fzstd": "0.1.1" },
-  "bundleDependencies": ["fzstd"],
   "peerDependencies": { "three": ">=0.164.0" },
   "peerDependenciesMeta": { "three": { "optional": true } },
   "devDependencies": { "occt-import-js": "0.0.23", "three": "0.164.1" },

@@ -1,5 +1,5 @@
-# Checks every push, and on a version tag (v0.1.0) builds the package and
-# attaches it to that tag's release.
+# Builds and tests every push, and on a version tag (v0.1.1) publishes the
+# package to npm.
 name: Build
 
 on:
@@ -26,28 +26,37 @@ jobs:
       - run: npm test
       - run: npm pack
       # Shown on the run's page, for a project's lock file.
-      - run: echo "::notice title=Package integrity::sha512-$(openssl dgst -sha512 -binary unc-*.tgz | base64 -w0)"
+      - run: echo "::notice title=Package integrity::sha512-$(openssl dgst -sha512 -binary arcaege-unc-*.tgz | base64 -w0)"
       - uses: actions/upload-artifact@v4
         with:
           name: unc
-          path: unc-*.tgz
+          path: arcaege-unc-*.tgz
 
-  release:
+  publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      # npm trusts this workflow by the identity GitHub gives it, so there is
+      # no token to keep (docs/building.md).
+      id-token: write
     steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v4
         with:
           name: unc
-      - name: Attach the package to the release
+      - name: Publish to npm
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          test -f "unc-${TAG#v}.tgz" || { echo "the tag is $TAG but the package is $(ls unc-*.tgz)"; exit 1; }
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
-          gh release upload "$TAG" "unc-${TAG#v}.tgz" --clobber
+          version="${TAG#v}"
+          file="./arcaege-unc-$version.tgz"
+          test -f "$file" || { echo "the tag is $TAG but the package is $(ls arcaege-unc-*.tgz)"; exit 1; }
+          if npm view "@arcaege/unc@$version" version 2>/dev/null | grep -q .; then
+            echo "::notice::$version is already on npm, so there is nothing to publish"
+          else
+            npm publish "$file" --access public
+          fi

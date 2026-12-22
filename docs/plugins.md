@@ -58,7 +58,7 @@ Anything else on an entry or the collection is passed on as it is. Set `suggeste
 
 ## The kit
 
-`unc/kit` has the pieces unc's formats are built from.
+`@arcaege/unc/kit` has the pieces unc's formats are built from.
 
 - `design(bodies)`, `named(design, fileName)`: an empty design around some bodies
 - `meshBody(triangles, name, colours)`: a body from bare triangles; finds its faces and edges

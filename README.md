@@ -8,7 +8,7 @@ UNified CAD file parsing library
 Give it a CAD file and it gives back what is in it, ready to draw: meshes, the assembly and its joints, sketches, the timeline (with rollback) and measurements. It runs in the browser and in Node, and draws nothing itself.
 
 ```js
-import { createUnc } from 'unc';
+import { createUnc } from '@arcaege/unc';
 
 const unc = createUnc();
 const design = await unc.open('/files/bracket.f3d', { onProgress: console.log });
@@ -33,10 +33,8 @@ Every kind of file is a plugin in its own folder, and you can add your own.
 
 ## Install
 
-unc isn't on npm (the `unc` there is something else). Install the package from a [release](https://github.com/ArcaEge/unc/releases):
-
 ```sh
-npm install https://github.com/ArcaEge/unc/releases/download/v0.1.0/unc-0.1.0.tgz
+npm install @arcaege/unc
 ```
 
 ## Docs

@@ -1,7 +1,7 @@
 # Using unc
 
 ```js
-import { createUnc, measure } from 'unc';
+import { createUnc, measure } from '@arcaege/unc';
 
 const unc = createUnc();
 const design = await unc.open(url, { onProgress, signal });
@@ -86,8 +86,8 @@ unc is plain ES modules and works as it is, served from your own site (its worke
 ```html
 <script type="importmap">
 { "imports": {
-    "unc": "/static/unc/index.js",
-    "unc/kit": "/static/unc/kit.js",
+    "@arcaege/unc": "/static/unc/index.js",
+    "@arcaege/unc/kit": "/static/unc/kit.js",
     "fzstd": "https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs",
     "three": "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js",
     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.164.1/examples/jsm/"
@@ -95,7 +95,7 @@ unc is plain ES modules and works as it is, served from your own site (its worke
 </script>
 ```
 
-`/static/unc/` is the package's `src` folder. `three` is only for `.glb` files, and `fzstd` is also inside the package. `.wasm` files should be served as `application/wasm`.
+`/static/unc/` is the package's `src` folder. `three` is only for `.glb` files. `.wasm` files should be served as `application/wasm`.
 
 ## A design
 

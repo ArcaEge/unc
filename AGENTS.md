@@ -41,7 +41,7 @@ After changing anything in `crates/`, run `npm run build` before testing.
 
 Never add real CAD files to the repo, or anything from one (names, ids, paths) to code, comments, tests or commit messages. Tests make their own files.
 
-Don't publish to npm. Releases are described in `docs/building.md`.
+The package is `@arcaege/unc` on npm. Don't publish it yourself: a version tag does that, as `docs/building.md` describes.
 
 ## Style
 

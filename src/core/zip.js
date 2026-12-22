@@ -1,6 +1,8 @@
 // Reads .zip archives, which Fusion, FreeCAD and 3MF files are too.
 
 import { decompress } from 'fzstd';
+import { ready } from '../kernels/module.js';
+import { unzstd } from '../kernels/zstd.js';
 
 const utf8 = new TextDecoder();
 
@@ -113,6 +115,11 @@ export async function unzipEntry(entry) {
         const stream = new Blob([entry.raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
         return new Uint8Array(await new Response(stream).arrayBuffer());
     }
-    if (entry.method === 93) return decompress(entry.raw);
+    if (entry.method === 93) {
+        // Rust unpacks it. What Rust can't goes to fzstd, which gets more out
+        // of a damaged file, or says what is wrong with it.
+        const out = await ready().then(() => unzstd(entry.raw, entry.size)).catch(() => null);
+        return out || decompress(entry.raw);
+    }
     throw new Error(`unsupported compression (${entry.method})`);
 }

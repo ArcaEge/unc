@@ -8,6 +8,7 @@ mod buffers;
 mod fusion;
 mod parasolid;
 mod shared;
+mod zstd;
 
 /// How many surfaces are kept (for tests).
 #[no_mangle]

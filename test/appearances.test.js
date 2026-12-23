@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
+import { lookIdAt } from '../src/formats/fusion/bytes.js';
 import { paintBodies, readAppearances, readAssetNames, unblocked } from '../src/formats/fusion/appearances.js';
+import { readScene } from '../src/formats/fusion/scene.js';
 
 const GLASS = '00000000-0000-0000-0000-00000000000A';
 const PAINT = '00000000-0000-0000-0000-00000000000B';
@@ -79,4 +81,61 @@ it('names an appearance from either library', () => {
         entry('PrismTransparentSchema', text('A glass with a name long enough to run into the next block'), text('PrismTransparentSchema'), one, text('Glass'), text('Glass'), one, text('Glass'), one, text('cloud/thumbnail/1/Prism-2.jpg')),
     ), into);
     assert.deepEqual([...into.lookNames], [['Prism-1', 'Tin - dull'], ['Prism-2', 'A glass with a name long enough to run into the next block']]);
+});
+
+const ascii = (value) => [...new Uint8Array(Uint32Array.of(value.length).buffer), ...new TextEncoder().encode(value)];
+const doubles = (...values) => [...new Uint8Array(Float64Array.from(values).buffer)];
+// A current record, its colour where its kind puts it: 0 opaque, 2 layered.
+const prism = (id, rgb, { kind = 0, alpha = 1 } = {}) => new Uint8Array([
+    ...new TextEncoder().encode(`Prism${kind ? 'Layered' : 'Opaque'}Schema`), ...ascii(id), ...ascii('Prism-1'), ...ascii('schema'),
+    0, 0, 0, 0, kind, 0, 0, 0, ...new Array(kind === 2 ? 13 : 0).fill(0), ...doubles(...rgb, alpha), 0, 0, ...doubles(0.02), ...doubles(1, 1, 1, 1), ...new Array(40).fill(0),
+]);
+const colourOf = (...records) => read(...records).colours.get(PAINT)?.rgb;
+
+it('reads black, white and full blue as they are', () => {
+    for (const rgb of [[0, 0, 0], [1, 1, 1], [0, 0.5, 1], [0, 0, 1], [0.25, 0, 0]]) {
+        assert.deepEqual(colourOf(prism(PAINT, rgb)), rgb);
+        assert.deepEqual(colourOf(prism(PAINT, rgb, { kind: 2 })), rgb);
+        assert.deepEqual(colourOf(prism(PAINT, rgb, { alpha: 0 })), rgb);
+        assert.deepEqual(colourOf(record(PAINT, rgb, 0)), rgb);
+    }
+});
+it('reads white glass, though its light filter is white too', () => {
+    assert.deepEqual(read(prism(GLASS, [0.5, 0.5, 0.5]), record(GLASS, [1, 1, 1], 0.5)).colours.get(GLASS), { rgb: [1, 1, 1], clear: 0.5, prism: true });
+});
+it('finds the colour of one that was converted many times', () => {
+    assert.deepEqual(colourOf(prism(PAINT + '_Post2015'.repeat(200), [0.5, 0.125, 0.75])), [0.5, 0.125, 0.75]);
+});
+it('gives a body with no appearance the look of its own material', () => {
+    const bodies = [{ ...body(null), material: PAINT }, { ...body(GLASS), material: PAINT }, body(null)];
+    paintBodies([{ bodies }], { ...read(prism(PAINT, [0, 0, 0]), prism(GLASS, [1, 1, 1])), material: [0.5, 0.5, 0.5] });
+    assert.deepEqual(bodies.map((one) => one.color), [[0, 0, 0], [1, 1, 1], [0.5, 0.5, 0.5]]);
+    assert.ok(bodies.every((one) => !('material' in one)));
+});
+
+// A string as the scene and the design write one.
+const wide = (value) => [...new Uint8Array(Uint32Array.of(value.length).buffer), ...new Uint8Array(Uint16Array.from(value, (c) => c.charCodeAt(0)).buffer)];
+it('reads an id however long it is, and nothing like one', () => {
+    const at = (value) => {
+        const bytes = new Uint8Array([...wide(value), 0, 0]);
+        return lookIdAt(bytes, new DataView(bytes.buffer), 0);
+    };
+    assert.deepEqual(at(PAINT), { id: PAINT, end: 76 });
+    assert.deepEqual(at(PAINT + '_Post2015'.repeat(175)), { id: PAINT, end: 76 + 175 * 18 });
+    for (const other of ['', 'Body', `${PAINT}_Post201`, `${PAINT}_Post2016`, PAINT.replaceAll('0', 'x'), PAINT.toLowerCase()]) assert.equal(at(other), null);
+});
+it('finds which appearance and which material each body has', () => {
+    const ints = (...values) => [...new Uint8Array(Uint32Array.from(values).buffer)];
+    // A triangle, its format written out the first time.
+    const mesh = (first) => [...wide('OgsSimpleMesh'), ...new Array(24).fill(0), ...ints(4), 0, 0, 0, ...wide('VertexFormat'), ...wide('F1'),
+        ...(first ? [...ints(1), ...ints(2, 0, 0, 0, 0, 0)] : []), ...ints(0, 0, 0, 36), 0, 0];
+    const attribute = (label, id) => [...wide(label), 2, 0, 0, 0, 1, ...wide(id), 0, 0, 0, 0];
+    const one = (first, material, face, own) => [
+        ...attribute('FPrioritizedProteinAttribute', material), ...(face ? attribute('FProteinEffectAttribute', face) : []),
+        ...wide('Face'), 0, 0, ...mesh(first), ...(own ? attribute('FProteinEffectAttribute', own) : []), ...wide('Body'), 0, 0,
+    ];
+    const long = '_Post2015'.repeat(120);
+    const world = new Uint8Array([...one(true, PAINT + long), ...one(false, PAINT, null, GLASS + long), ...one(false, '', GLASS), ...new Array(16).fill(0)]);
+    const [{ bodies }] = readScene(world, new Uint8Array(Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0).buffer));
+    assert.deepEqual(bodies.map((found) => [found.material, found.appearance, found.faceAppearances]), [[PAINT, null, [null]], [PAINT, GLASS, [null]], [null, null, [GLASS]]]);
 });

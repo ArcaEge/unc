@@ -83,7 +83,9 @@ test('loadHidden adds them to their components, once', async () => {
 test("reads what a body was renamed to and its appearance from the design's record of it", () => {
     const MATERIAL = '00000000-0000-0000-0000-00000000000A';
     const LOOK = '00000000-0000-0000-0000-00000000000B';
-    const segment = (name) => {
+    const FACE = '00000000-0000-0000-0000-00000000000C';
+    const LIBRARY = '00000000-0000-0000-0000-00000000000D';
+    const segment = (name, material, faces, converted) => {
         const bytes = [];
         const u32 = (value) => { for (let k = 0; k < 4; k++) bytes.push((value >>> (8 * k)) & 255); };
         const text = (value) => { u32(value.length); for (const letter of value) bytes.push(letter.charCodeAt(0) & 255, letter.charCodeAt(0) >> 8); };
@@ -93,13 +95,15 @@ test("reads what a body was renamed to and its appearance from the design's reco
         u32(3); bytes.push(0x31, 0x32, 0x33); u32(41); gap(4);
         text('0_41'); u32(0); f64(24); gap(8); [1, 1, 1].forEach(f64); gap(40);
         text('00000000-0000-0000-0000-00000000000c'); gap(16); u32(6); gap(40);
-        text(MATERIAL); text(MATERIAL); text('Steel'); gap(6);
+        const entry = (id, called) => { text(id + '_Post2015'.repeat(converted)); text(LIBRARY); gap(4); text(called); };
+        for (let k = 0; k < faces; k++) { entry(FACE, 'Prism-1'); gap(4); text('00000000-0000-0000-0000-00000000000e'); gap(24); }
+        entry(MATERIAL, material); gap(6);
         if (name) text(name);
-        gap(28); text(LOOK); gap(300);
+        gap(28); entry(LOOK, 'Prism-2'); gap(300);
         return Uint8Array.from(bytes);
     };
-    for (const name of [null, 'Lid', 'Käse 2']) {
-        const [found] = bodyRecords(segment(name), [41]);
+    for (const [name, ...rest] of [[null, 'PrismMaterial-018', 0, 0], ['Lid', 'Steel', 0, 1], ['Käse 2', 'MaterialInv_037', 12, 150]]) {
+        const [found] = bodyRecords(segment(name, ...rest), [41]);
         assert.equal(found.number, 6);
         assert.equal(found.area, 24);
         assert.equal(found.appearance, LOOK);

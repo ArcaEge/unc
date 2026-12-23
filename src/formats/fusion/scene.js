@@ -1,7 +1,7 @@
 // The display meshes Fusion saved: its scene graph, and the buffers the
 // graph points into.
 
-import { findLabels, utf16 } from './bytes.js';
+import { findLabels, lookIdAt, utf16 } from './bytes.js';
 
 // Primitive types are Direct3D's topology numbers.
 const LINE_LIST = 2;
@@ -37,6 +37,9 @@ const PASSIVE_PATH = 'PersistentPassiveNodePath';
 // Written before a face's or a body's label with the id of the appearance
 // Fusion paints it with. A face's own appearance wins over its body's.
 const APPEARANCE = 'FProteinEffectAttribute';
+// Written the same way before a body's faces, with the id of its physical
+// material's appearance: what it looks like when it was given none.
+const MATERIAL = 'FPrioritizedProteinAttribute';
 // Construction geometry (and the origin's) is drawn as "WorkGeometryClientType"
 // meshes: a plane as a filled quad and its outline. Its name follows in a text
 // node, labelled with what it is; only the user's own planes are kept.
@@ -355,6 +358,7 @@ export function readScene(world, stream, packed = null) {
     let appearance = null;
     let faceAppearance = null;
     let faceAppearances = [];
+    let material = null;
     let placement = null;
     let placementId = null;
     const overrides = readOverrides(world, view);
@@ -415,7 +419,7 @@ export function readScene(world, stream, packed = null) {
         faces = []; faceNormals = []; edges = []; faceAppearances = []; curves = [];
     };
 
-    const labels = findLabels(world, new Set([...ROLES, ...CLOSERS, MESH, 'VertexFormat', APPEARANCE, TRANSFORM, VISIBILITY, WORLD, INSTANCE, PLANE_NAME, ...ORIGIN_NAMES]));
+    const labels = findLabels(world, new Set([...ROLES, ...CLOSERS, MESH, 'VertexFormat', APPEARANCE, MATERIAL, TRANSFORM, VISIBILITY, WORLD, INSTANCE, PLANE_NAME, ...ORIGIN_NAMES]));
     const { repeated, own } = repeatedWorlds(world, view, labels);
     // A "Component" label closes a world only where an "Instance" follows
     // it before the next world or component label; others name something
@@ -523,9 +527,10 @@ export function readScene(world, stream, packed = null) {
             }
             continue;
         }
-        if (label === APPEARANCE) {
-            const id = readString(view, end + 5);
-            appearance = id && /^[0-9A-Fa-f-]{36}$/.test(id.text) ? id.text.toUpperCase() : null;
+        if (label === APPEARANCE || label === MATERIAL) {
+            const id = lookIdAt(world, view, end + 5)?.id ?? null;
+            if (label === APPEARANCE) appearance = id;
+            else material = id;
             continue;
         }
         if (ROLES.has(label)) {
@@ -550,12 +555,13 @@ export function readScene(world, stream, packed = null) {
                 current.bodies.push({
                     triangles, normals: merge(faceNormals, 9), edges: merge(edges, 6), edgeStarts: starts(edges),
                     faceStarts: starts(faces.map((face) => ({ length: face.length * 2 }))).map((at) => at / 3),
-                    faceAppearances, appearance, name: null,
+                    faceAppearances, appearance, material, name: null,
                     ...(hiddenAt > drawnAt ? { hidden: true } : {}),
                 });
             }
             faces = []; faceNormals = []; edges = []; faceAppearances = [];
             appearance = null;
+            material = null;
             // A mesh with no label of its own after it is no face, such as the
             // disc that marks a joint origin.
             role = null;

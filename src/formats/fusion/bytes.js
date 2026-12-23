@@ -26,6 +26,24 @@ export function findLabels(bytes, wanted) {
     return found;
 }
 
+// The id of an appearance or a physical material, written as a string at `at`:
+// a GUID in capitals, then "_Post2015" for each time Fusion converted it, which
+// can be hundreds. Gives the GUID and where the string ends, or null.
+const LOOK = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/;
+const CONVERTED = '_Post2015';
+export function lookIdAt(bytes, view, at) {
+    if (at < 0 || at + 76 > bytes.length) return null;
+    const length = view.getUint32(at, true);
+    const end = at + 4 + length * 2;
+    if (length < 36 || (length - 36) % CONVERTED.length || length > 65536 || end > bytes.length || bytes[at + 5]) return null;
+    const id = utf16.decode(bytes.subarray(at + 4, at + 76));
+    if (!LOOK.test(id)) return null;
+    for (let k = 36; k < length; k++) {
+        if (view.getUint16(at + 4 + k * 2, true) !== CONVERTED.charCodeAt((k - 36) % CONVERTED.length)) return null;
+    }
+    return { id, end };
+}
+
 export function findAscii(bytes, text, from = 0) {
     const first = text.charCodeAt(0);
     for (let i = bytes.indexOf(first, from); i >= 0; i = bytes.indexOf(first, i + 1)) {

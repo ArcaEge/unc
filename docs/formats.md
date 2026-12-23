@@ -8,6 +8,8 @@ A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight f
 
 Only the folder marked `[Active]` is read. A design can hold others, such as the simplified copy a simulation study works on, with a timeline and names of its own. One saved by an older Fusion may have no drawn meshes, and is drawn from its exact shapes instead (`undrawn.js`).
 
+A face is painted with its own appearance, or its body's, or that of the body's physical material (`appearances.js`). Only an appearance's main colour and how see-through it is are read, not its pictures or how it shines.
+
 The timeline follows the list of steps the design keeps, in its order (`inOrder` in `timeline.js`). A name that isn't on that list is part of another step. Rolled back, a component is left out until the step that brings it in.
 
 Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`). Components are always drawn where they end up, so a move or a joint changes nothing when rolled back. A step the file gives no name is called what it does where that is known, and "Unnamed step" where it isn't.

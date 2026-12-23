@@ -7,7 +7,7 @@ import { readBrepShape } from './brep.js';
 import { entryEnding, tagsIn, utf16 } from './bytes.js';
 import { readComponents, readShapes } from './components.js';
 import { meshBrep } from './exact.js';
-import { surfaceArea } from './names.js';
+import { bodyLook, surfaceArea } from './names.js';
 import { multiply, place, readString, rotate } from './scene.js';
 
 // The most exact geometry, unpacked, that is meshed as a design opens.
@@ -34,7 +34,8 @@ function rigidAt(view, at) {
     return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 1];
 }
 
-const LOOK = /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/;
+// (One that was taken away again leaves an id of zeros.)
+const LOOK = /^(?!0{8}-)[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}/;
 const GUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 // A component's name, which follows the second of two ids in its record, if it
@@ -50,27 +51,6 @@ function givenName(view, from, to) {
         at = text.end;
     }
     return null;
-}
-
-// The appearance a body's record gives it. One with a physical material of its
-// own names that first, with its library and an id, and then the appearance,
-// whose id can have a long tail.
-function bodyLook(segment, view, at) {
-    let ids = 0;
-    let first = null;
-    for (let k = at + ID; k + 76 < Math.min(segment.length, at + 900); k++) {
-        if (view.getUint32(k, true) < 36 || segment[k + 1] > 15 || segment[k + 5] || segment[k + 7]) continue;
-        const text = utf16.decode(segment.subarray(k + 4, k + 76));
-        if (GUID.test(text)) {
-            ids++;
-            if (ids > 3) break;
-        } else if (LOOK.test(text)) {
-            if (ids > 2) return text;
-            first ||= text;
-        } else continue;
-        k += 75;
-    }
-    return first;
 }
 
 // The occurrences by id: { component, matrix }. Each Fusion numbers its record
@@ -160,7 +140,7 @@ export async function drawExact(segment, entries, appearanceOf) {
         let shape = null;
         for (let at = component.section + LISTED[0]; at + 4 <= Math.min(next, component.section + LISTED[1]) && !shape; at++) shape = shapesById.get(view.getUint32(at, true));
         const entry = shape && entryEnding(entries, shape.name);
-        if (entry) files.set(component.id, { entry, looks: shape.bodies.map((body) => bodies.has(body) ? bodyLook(segment, view, bodies.get(body)) : null) });
+        if (entry) files.set(component.id, { entry, looks: shape.bodies.map((body) => bodies.has(body) ? bodyLook(segment, view, bodies.get(body) + ID)?.id ?? null : null) });
     }
     if (!files.size || [...files.values()].reduce((sum, { entry }) => sum + entry.size, 0) > LIMIT) return null;
     // The biggest first, a few at once.

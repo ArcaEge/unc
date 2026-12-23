@@ -1,12 +1,20 @@
 // Appearances and physical materials (the .protein assets in the file).
 
 // Each appearance asset (a small zip in ProteinAssets.BlobParts) lists its
-// records in AssetData/InstanceProperties.bin: a schema name, then the
-// appearance id (with "_Post2015" on the current Prism record), and soon
-// after, its colour as four doubles: red, green, blue (sRGB, 0 to 1) and an
-// alpha of 1. The physical material's own appearance, used for anything
-// without one, follows a "…_physmat_aspects:" name.
+// records in AssetData/InstanceProperties.bin: a schema name, the appearance's
+// id (u32 length, then ASCII), which library appearance it was made from and
+// its schema's id (the same way), and then its fields. The current record of an
+// appearance has a Prism schema and "_Post2015" after the id. Fusion can put
+// that on again each time the design is converted, so there may be hundreds.
+// A physical material's appearance is one whose library name has
+// "_physmat_aspects:" in it.
 const latin1 = new TextDecoder('latin1');
+const RECORD = /(Prism\w*|Generic)Schema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})(?:_Post2015)*/g;
+// Where a Prism record's colour is in its fields, after a zero and the u32 that
+// says which kind it is: opaque, metal or layered. It is four doubles: red,
+// green, blue (sRGB, 0 to 1) and an alpha, 1 or, in one from Autodesk's cloud
+// library, 0. (What is transparent has its colour elsewhere.)
+const COLOUR = new Map([[0, 8], [1, 8], [2, 21]]);
 
 // Both files of an asset are kept in blocks of 128 bytes, each after the number
 // of the block that goes on from it (or -1) and how many bytes of it are used
@@ -34,6 +42,27 @@ export function unblocked(bytes) {
     return out.slice(0, length);
 }
 
+// Where a record's fields start, given where its id ends, or -1.
+function fieldsAt(view, from) {
+    let at = from;
+    for (let k = 0; k < 2; k++) {
+        const length = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
+        if (!length || length > 200) return -1;
+        at += 4 + length;
+    }
+    return at + 8 <= view.byteLength ? at : -1;
+}
+
+function prismColour(view, from) {
+    const fields = fieldsAt(view, from);
+    const at = fields < 0 || view.getUint32(fields, true) ? NaN : fields + COLOUR.get(view.getUint32(fields + 4, true));
+    if (!(at + 32 <= view.byteLength)) return null;
+    const [r, g, b, alpha] = [0, 8, 16, 24].map((o) => view.getFloat64(at + o, true));
+    return (alpha === 0 || alpha === 1) && [r, g, b].every((v) => v >= 0 && v <= 1) ? [r, g, b] : null;
+}
+
+// The first thing like a colour, for a record laid out in none of the ways
+// known.
 function colourAfter(view, from) {
     for (let k = from; k + 32 <= Math.min(view.byteLength, from + 800); k++) {
         if (view.getFloat64(k + 24, true) !== 1) continue;
@@ -43,22 +72,21 @@ function colourAfter(view, from) {
     return null;
 }
 
-// An appearance's colour and how see-through it is, 0 to 1, from its Generic
-// record at `from`, for the two kinds whose current record doesn't lead with
-// its colour: what one can see through, and what is from Autodesk's cloud
-// library, where the colour's alpha is 0. Null for any other. The record's
-// fields sit at fixed places before and after its light filter, which is white
+// A Generic record's colour, its alpha and how see-through it is, 0 to 1, from
+// the fields at fixed places before and after its light filter, which is white
 // with an alpha of 1: a cutout of 1, a flag and the colour before it, and the
-// transparency after. (One with a picture for any of them is laid out
-// differently, and isn't read.)
+// transparency after. Some files have four bytes fewer on either side. Null for one with a picture for any of them, which is laid out
+// differently.
 function genericAt(view, from) {
-    const at = (k) => (k + 8 <= view.byteLength ? view.getFloat64(k, true) : NaN);
+    const at = (k) => (k >= from && k + 8 <= view.byteLength ? view.getFloat64(k, true) : NaN);
     for (let k = from; k < from + 700; k++) {
         if (![0, 8, 16, 24].every((o) => at(k + o) === 1)) continue;
-        const [clear, alpha] = [at(k + 45), at(k - 100)];
-        const rgb = [-124, -116, -108].map((o) => at(k + o));
-        if (k - 133 < from || at(k - 133) !== 1 || !(clear >= 0 && clear <= 1) || (!clear && alpha !== 0) || !rgb.every((v) => v >= 0 && v <= 1)) return null;
-        return { clear, rgb };
+        for (const less of [0, 4]) {
+            const [clear, alpha] = [at(k + 45 - less), at(k - 100 + less)];
+            const rgb = [-124, -116, -108].map((o) => at(k + o + less));
+            if (at(k - 133 + less) !== 1 || !(clear >= 0 && clear <= 1) || (alpha !== 0 && alpha !== 1) || !rgb.every((v) => v >= 0 && v <= 1)) continue;
+            return { clear, rgb, alpha };
+        }
     }
     return null;
 }
@@ -67,20 +95,19 @@ export function readAppearances(file, into) {
     const properties = unblocked(file);
     const view = new DataView(properties.buffer, properties.byteOffset, properties.byteLength);
     const text = latin1.decode(properties);
-    for (const match of text.matchAll(/(Prism\w*|Generic)Schema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})(_Post2015)?/g)) {
+    for (const match of text.matchAll(RECORD)) {
         const prism = match[1] !== 'Generic';
+        const end = match.index + match[0].length;
+        // Every appearance has a Generic record beside its current one. That is
+        // the one to go by for what one can see through, and for what is from
+        // the cloud library, whose current record may have two colours.
+        const generic = prism ? null : genericAt(view, end);
+        const sure = prism || Boolean(generic && (generic.clear || !generic.alpha));
         const known = into.colours.get(match[2]);
-        if (known && (known.prism || !prism)) continue;
-        const rgb = colourAfter(view, match.index + match[0].length);
-        if (rgb) into.colours.set(match[2], { rgb, prism });
+        if (known && (!sure || (prism && known.prism))) continue;
+        const rgb = prism ? prismColour(view, end) || colourAfter(view, end) : generic?.rgb || colourAfter(view, end);
+        if (rgb) into.colours.set(match[2], sure && generic ? { rgb, clear: generic.clear, prism: true } : { rgb, prism });
     }
-    // Every appearance has a Generic record beside its current one.
-    for (const match of text.matchAll(/GenericSchema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})/g)) {
-        const generic = genericAt(view, match.index + match[0].length);
-        if (generic) into.colours.set(match[1], { ...generic, prism: true });
-    }
-    const material = text.indexOf('_physmat_aspects:');
-    if (material >= 0 && !into.material) into.material = colourAfter(view, material);
     // Which library appearance each record is: the record's string after
     // its id ends in that appearance's own id ("…:Prism-256"), or is it
     // ("Generic"). The physical material names its appearance the same way.
@@ -91,8 +118,10 @@ export function readAppearances(file, into) {
         const value = text.slice(at + 4, at + 4 + length);
         return /^[\w:.-]+$/.test(value) ? value : null;
     };
-    for (const match of text.matchAll(/(Prism\w*|Generic)Schema[\s\S]{4}([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})(?:_Post2015)?/g)) {
-        const id = after(match.index + match[0].length)?.split(':').pop();
+    for (const match of text.matchAll(RECORD)) {
+        const from = after(match.index + match[0].length);
+        if (from?.includes('_physmat_aspects:')) into.material ||= into.colours.get(match[2])?.rgb;
+        const id = from?.split(':').pop();
         if (id && (match[1] !== 'Generic' || !into.looks.has(match[2]))) into.looks.set(match[2], id);
     }
     const look = text.match(/[\w-]+_physmat_aspects:([\w-]+)/);
@@ -150,13 +179,15 @@ export function readAssetNames(file, into) {
     }
 }
 
-// Gives each body a colour, or one per vertex when its faces differ.
+// Gives each body a colour, or one per vertex when its faces differ. A face
+// with no appearance has its body's, and a body with none has its physical
+// material's.
 export function paintBodies(components, appearances) {
     const colourOf = (id) => (id && appearances.colours.get(id)?.rgb) || null;
     const nameOf = (id) => (id && appearances.lookNames.get(appearances.looks.get(id))) || null;
     for (const body of components.flatMap((component) => component.bodies)) {
-        body.appearanceName = nameOf(body.appearance) || appearances.lookNames.get(appearances.materialLook) || null;
-        const fallback = colourOf(body.appearance) || appearances.material;
+        body.appearanceName = nameOf(body.appearance) || nameOf(body.material) || appearances.lookNames.get(appearances.materialLook) || null;
+        const fallback = colourOf(body.appearance) || colourOf(body.material) || appearances.material;
         const perFace = body.faceAppearances.map((id) => colourOf(id) || fallback);
         const same = perFace.every((rgb) => rgb === perFace[0]);
         if (same) {
@@ -174,5 +205,6 @@ export function paintBodies(components, appearances) {
         if (clear > 0 && clear <= 1) body.opacity = 1 - 0.7 * clear;
         delete body.faceAppearances;
         delete body.appearance;
+        delete body.material;
     }
 }

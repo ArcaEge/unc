@@ -1,7 +1,7 @@
 // What the design calls its bodies and sketches, and what it records about
 // each body.
 
-import { findAscii, findLabels, isTag, utf16 } from './bytes.js';
+import { findAscii, findLabels, isTag, lookIdAt, utf16 } from './bytes.js';
 import { SKETCH } from './components.js';
 import { readString } from './scene.js';
 
@@ -94,25 +94,46 @@ export function readBodies(segment, ids) {
     return found;
 }
 
-// What a body's record goes on to say, from `at`: its material (two GUIDs and
-// a name), what it was renamed to, if it was, and its appearance's id. The name
-// ends 28 bytes before that id.
-const GUID = /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/;
-function lookAfter(segment, view, at) {
-    const end = Math.min(segment.length - 80, at + 900);
-    for (let q = at, seen = 0; q < end; q++) {
-        if (view.getUint32(q, true) !== 36) continue;
-        const id = readString(view, q)?.text;
-        if (!id || !GUID.test(id)) continue;
-        if (++seen < 3) { q += 75; continue; }
-        for (let from = q - 34; from > q - 160; from -= 2) {
-            if (from + 4 + view.getUint32(from, true) * 2 !== q - 28) continue;
-            const name = readString(view, from)?.text;
-            if (name && !/^[0-9a-f-]{36}$/i.test(name) && /^[\p{L}\p{N}\p{P}\p{Zs}\p{S}]+$/u.test(name)) return { name, appearance: id };
-        }
-        return { appearance: id };
+// What a body is made of and looks like, from its record: an entry for each
+// face with an appearance of its own, then one for its physical material, then
+// one for its appearance, which is the material's when it was given none. An
+// entry is an id, its library's id, four bytes and what it is called there
+// ("PrismMaterial-018", "Prism-256"). Gives the appearance's id and where that
+// is, looking up to 900 bytes past an entry. Where nothing is called like a
+// physical material, the first entry is taken for it.
+const PHYSICAL = /^\w*Material\w*[-_]\d+$/;
+export function bodyLook(segment, view, at) {
+    let physical = false;
+    let second = null;
+    let count = 0;
+    for (let q = at, end = at + 900; q < Math.min(segment.length - 80, end); q++) {
+        const id = lookIdAt(segment, view, q);
+        const library = id && lookIdAt(segment, view, id.end);
+        if (!library || library.end + 8 > segment.length) continue;
+        const look = { id: id.id, at: q };
+        if (physical) return look;
+        if (++count === 2) second = look;
+        const length = view.getUint32(library.end + 4, true);
+        const called = length <= 200 && library.end + 8 + length * 2 <= segment.length
+            ? utf16.decode(segment.subarray(library.end + 8, library.end + 8 + length * 2)) : '';
+        physical = PHYSICAL.test(called);
+        q = library.end + 7;
+        end = q + 900;
     }
-    return {};
+    return second;
+}
+
+// The appearance a body's record gives it, and what it was renamed to, if it
+// was: that name ends 28 bytes before the appearance's id.
+function lookAfter(segment, view, at) {
+    const look = bodyLook(segment, view, at);
+    if (!look) return {};
+    for (let from = look.at - 34; from > look.at - 160; from -= 2) {
+        if (from + 4 + view.getUint32(from, true) * 2 !== look.at - 28) continue;
+        const name = readString(view, from)?.text;
+        if (name && !/^[0-9a-f-]{36}$/i.test(name) && /^[\p{L}\p{N}\p{P}\p{Zs}\p{S}]+$/u.test(name)) return { name, appearance: look.id };
+    }
+    return { appearance: look.id };
 }
 
 // What a body is called: as it was renamed, or as Fusion numbers it.

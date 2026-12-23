@@ -97,8 +97,7 @@ export function drawHiddenBodies(component, records, breps) {
             edges: brep.edges, edgeStarts: brep.edgeStarts, area: record.area, hidden: true, fromBrep: true,
             volume: record.volume, centreOfMass: record.centre, inertia: record.inertia,
             faceSurfaces: brep.surfaces,
-            // The design's material colour: the B-rep says nothing of looks.
-            appearance: null, faceAppearances: Array.from(brep.faceStarts, () => null),
+            appearance: record.appearance ?? null, faceAppearances: Array.from(brep.faceStarts, () => null),
         });
     }
     component.hidden = still;

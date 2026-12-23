@@ -2,17 +2,82 @@
 
 import { design } from '../../core/bodies.js';
 import { bodyFrom } from '../../kernels/shared.js';
+import { FINENESS } from '../../occt/mesher.js';
 import { igesDetails, stepDetails, stepText } from './details.js';
+import { meshInPieces } from './pieces.js';
+import { turns } from './turns.js';
 import { stepUpAxis } from './up.js';
 
 const TO_CM = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0];
 
+// A STEP file smaller than this is meshed in one go: OpenCascade is done with
+// it before there would be anything to gain.
+const SMALL = 1.5 * 2 ** 20;
+// OpenCascade takes about this long for a byte, in milliseconds.
+const PACE = 1 / 1000;
+
+// Says how far the opening is, from 0 to 1 and never less than before. While
+// OpenCascade is at something it says nothing, so the bar is moved on a little
+// at a time towards where it will be, by how long that should take.
+function teller(progress, name) {
+    let last = { share: 0, done: 0, total: 1 };
+    let timer = null;
+    const say = (share, done, total) => {
+        last = { share: Math.min(1, Math.max(last.share, share)), done, total };
+        progress({ stage: 'meshing', name, ...last });
+    };
+    const rest = () => { clearInterval(timer); timer = null; };
+    return {
+        // It is now at `share`, and will be at `next` after about `time`.
+        at(share, done, total, next = share, time = 0) {
+            rest();
+            say(share, done, total);
+            if (!(next > last.share) || !(time > 0)) return;
+            const from = last.share;
+            const began = Date.now();
+            timer = setInterval(() => say(from + (next - from) * (1 - Math.exp(-(Date.now() - began) / time)), done, total), 200);
+            // Nothing should be kept running for it, where that can be said.
+            timer.unref?.();
+        },
+        rest,
+    };
+}
+
 // IGES and plain BREP files go the same way, with `format` 'iges' or 'brep'.
-export async function readStepFile(buffer, mesh, format = 'step') {
-    const all = await mesh(new Uint8Array(buffer), format);
+export async function readStepFile(buffer, mesher, format = 'step', { name = '', progress = () => {}, signal } = {}) {
+    const bytes = new Uint8Array(buffer);
+    const tell = teller(progress, name || '');
+    try {
+        let all = null;
+        if (format === 'step' && mesher.workers && bytes.length >= SMALL) {
+            all = await meshInPieces(bytes, mesher, { signal, told: tell.at, deflectionOf: (size) => size * FINENESS });
+        }
+        if (!all) {
+            tell.at(0, 0, 1, 0.95, bytes.length * PACE);
+            all = await mesher.mesh(bytes, format);
+        }
+        tell.rest();
+        signal?.throwIfAborted();
+        return await designOf(all, buffer, format, tell, signal);
+    } catch (error) {
+        // Called off, whatever was going on fails for it.
+        signal?.throwIfAborted();
+        throw error;
+    } finally {
+        tell.rest();
+    }
+}
+
+async function designOf(all, buffer, format, tell, signal) {
     const meshes = all.filter((m) => m.index.length);
     if (!meshes.length) throw new Error('it holds no shapes this preview can draw');
-    const bodies = meshes.map((m, k) => {
+    const bodies = [];
+    const turn = turns();
+    for (const [k, m] of meshes.entries()) {
+        if (await turn()) {
+            tell.at(0.95 + 0.05 * (k / meshes.length), k, meshes.length);
+            signal?.throwIfAborted();
+        }
         const body = bodyFrom([m], TO_CM);
         body.name = stepText(m.name) || `Body${k + 1}`;
         // A colour per face where the file gives them, else the part's own.
@@ -27,9 +92,10 @@ export async function readStepFile(buffer, mesh, format = 'step') {
         } else if (faceColours[0] || m.color) {
             body.color = faceColours[0] || m.color;
         }
-        return body;
-    });
+        bodies.push(body);
+    }
     const result = { ...design(bodies), components: assemblyOf(all.root, all, meshes, bodies) };
+    result.hiddenBodies = result.components.flatMap((component) => component.hidden);
     let details = [];
     try {
         if (format === 'step') details = stepDetails(new Uint8Array(buffer));
@@ -44,9 +110,12 @@ export async function readStepFile(buffer, mesh, format = 'step') {
 
 // A STEP assembly as components, one for each part or sub-assembly under
 // the top, named as the file names them, so the browser lists them as
-// Fusion does. A single part, or a file with no tree, stays one list.
+// Fusion does. A single part, or a file with no tree, stays one list. Shapes
+// that OpenCascade couldn't mesh are named among the hidden ones.
 function assemblyOf(root, all, meshes, bodies) {
-    const flat = [{ name: null, bodies, sketches: [], hidden: [] }];
+    const missing = all.missing || [];
+    const lost = (list) => list.map(({ name }) => stepText(name) || 'Body');
+    const flat = [{ name: null, bodies, sketches: [], hidden: lost(missing) }];
     const bodyOf = new Map(meshes.map((m, k) => [all.indexOf(m), bodies[k]]));
     const held = (node) => [...(node.meshes || []), ...(node.children || []).flatMap(held)].filter((i) => bodyOf.has(i));
     let top = root;
@@ -54,8 +123,10 @@ function assemblyOf(root, all, meshes, bodies) {
     const parts = (top?.children || []).filter((child) => held(child).length);
     if (parts.length < 2) return flat;
     const own = (top.meshes || []).filter((i) => bodyOf.has(i)).map((i) => bodyOf.get(i));
+    const within = (node, part) => node === part || (part.children || []).some((child) => within(node, child));
+    const lostIn = parts.map((part) => missing.filter(({ node }) => within(node, part)));
     return [
-        { name: null, bodies: own, sketches: [], hidden: [] },
-        ...parts.map((part, k) => ({ name: stepText(part.name) || `Part${k + 1}`, bodies: held(part).map((i) => bodyOf.get(i)), sketches: [], hidden: [] })),
+        { name: null, bodies: own, sketches: [], hidden: lost(missing.filter((one) => !lostIn.some((list) => list.includes(one)))) },
+        ...parts.map((part, k) => ({ name: stepText(part.name) || `Part${k + 1}`, bodies: held(part).map((i) => bodyOf.get(i)), sketches: [], hidden: lost(lostIn[k]) })),
     ];
 }

@@ -36,6 +36,10 @@ Meshed by OpenCascade, with STEP's names, colours and assembly tree. There is no
 
 A STEP file doesn't say which way is up. `up.js` guesses from the program that wrote it and which way its flat faces point: SolidWorks, Inventor and Creo files stand on whichever of Y and Z has more, and any other is Z up unless it is plainly a slab on its edge.
 
+A STEP file larger than about 1.5 MB is divided into small ones that are meshed side by side ([how](architecture.md#big-step-files)). It comes out as it would in one go, with two small differences. How finely shapes are meshed goes by the size of the whole design, which unc then works out by itself. That is nearly always what OpenCascade makes of it, but may be off by a fraction of a percent where a spline is furthest out, and curved faces then have slightly more or fewer triangles. And a shape that OpenCascade can't mesh is left out and named in `hiddenBodies`, where in one go it would have ended the opening.
+
+In an assembly, OpenCascade loses the colours of single faces, and the colours of solids that share a part with others. That is so in one go and in pieces alike.
+
 ## STL: `.stl`
 
 Text or binary. Faces and edges are found from the triangles, up to 400,000 of them. Taken as millimetres, as slicers do.

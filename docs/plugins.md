@@ -28,7 +28,7 @@ A tier says what a file is next to others, which decides what a zip shows first:
 | `ctx.signal` | aborted when the page has given up; pass it to `fetch` |
 | `ctx.sibling(name)` | another file beside this one, as a buffer, or `null` |
 | `ctx.read(id, { buffer })` | read a file inside this one with another format |
-| `ctx.mesher()` | start OpenCascade: `mesh(bytes, 'brep' \| 'step' \| 'iges')`, then `stop()` |
+| `ctx.mesher()` | start OpenCascade: `mesh(bytes, 'brep' \| 'step' \| 'iges', options)`, then `stop()` |
 
 Throw an `Error` whose message finishes "Couldn't preview this file: …" for anything a person should know. A `TypeError` or `RangeError` is taken as the file being damaged.
 

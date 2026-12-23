@@ -12,7 +12,8 @@ function workers(t, cores) {
         postMessage(data) { if ('module' in data) this.module = data.module; else this.jobs.push(data); }
         terminate() { this.gone = true; }
         load() { this.onmessage({ data: { loaded: true, module: 'compiled' } }); }
-        answer() { this.onmessage({ data: { meshes: [new Uint8Array(this.jobs.shift().bytes)[0]], root: null } }); }
+        answer(memory = 0) { this.onmessage({ data: { meshes: [new Uint8Array(this.jobs.shift().bytes)[0]], root: null, memory } }); }
+        fail(message, broken) { this.jobs.shift(); this.onmessage({ data: { error: message, broken, useless: false } }); }
         crash() { this.onerror({ preventDefault() {} }); }
     }
     const was = { Worker: globalThis.Worker, navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator') };
@@ -80,4 +81,40 @@ test('stopping fails what is waiting', async (t) => {
     mesher.stop();
     await settled();
     assert.deepEqual(new Set(await Promise.all(answers)), new Set(['the shape reader was stopped']));
+});
+
+test('parts of one file get a worker for each core but one, up to eight', async (t) => {
+    let made = workers(t, 6);
+    let mesher = occtMesher('https://example.com/');
+    assert.equal(mesher.workers, 5);
+    const given = Array.from({ length: 12 }, (_, k) => shape(k));
+    given.forEach((bytes) => mesher.mesh(bytes, 'step', { small: true, deflection: 0.5 }).catch(() => {}));
+    made[0].load();
+    assert.equal(made.length, 5);
+    assert.deepEqual(made[0].jobs[0].options, { small: true, deflection: 0.5 });
+    // Their bytes are handed over, not copied.
+    assert.equal(made[0].jobs[0].bytes, given[0].buffer);
+    mesher.stop();
+    made = workers(t, 32);
+    mesher = occtMesher('https://example.com/');
+    assert.equal(mesher.workers, 8);
+    mesher.stop();
+});
+
+test('a worker that has grown large, or has failed, is replaced', async (t) => {
+    const made = workers(t, 2);
+    const mesher = occtMesher('https://example.com/');
+    const answers = [1, 2, 3, 4].map((k) => mesher.mesh(shape(k)).catch((error) => error.message));
+    made[0].load();
+    made[0].answer(100 * 2 ** 20);
+    assert.equal(made.length, 1);
+    made[0].answer(700 * 2 ** 20);
+    assert.ok(made[0].gone);
+    assert.deepEqual([made.length, made[1].module], [2, 'compiled']);
+    made[1].fail('memory access out of bounds', true);
+    assert.ok(made[1].gone);
+    made[2].fail('it holds no shape', false);
+    assert.ok(!made[2].gone);
+    assert.deepEqual((await Promise.all(answers)).map((answer) => (Array.isArray(answer) ? answer[0] : answer)), [1, 2, 'memory access out of bounds', 'it holds no shape']);
+    mesher.stop();
 });

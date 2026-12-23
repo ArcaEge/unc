@@ -9,7 +9,11 @@ export type Progress =
     | { stage: 'unpacking'; name?: string; what?: 'parts' }
     | { stage: 'reading'; what?: 'assembly' }
     | { stage: 'placing'; name: string }
-    | { stage: 'meshing'; name: string; done: number; total: number };
+    | {
+        stage: 'meshing'; name: string; done: number; total: number;
+        /** How far the whole opening is, from 0 to 1, where that is known. It never goes back. */
+        share?: number
+    };
 
 export type Tier = 'native' | 'assembly' | 'exchange' | 'mesh' | 'secondary' | 'picture' | 'collection';
 export interface FormatInfo { id: string; extension: string; label: string; tier: Tier }
@@ -259,7 +263,20 @@ export function newestOnly<K, T>(work: (key: K) => Promise<T>, done?: { has(key:
 
 // ---------- plugins ----------
 
-export interface Mesher { mesh(bytes: Uint8Array, format?: 'brep' | 'step' | 'iges'): Promise<any>; stop(): void }
+export interface Mesher {
+    mesh(bytes: Uint8Array, format?: 'brep' | 'step' | 'iges', options?: MeshOptions): Promise<any>;
+    /** How many parts of a file it meshes at once. A big STEP file is only divided where this is given. */
+    workers?: number;
+    stop(): void;
+}
+export interface MeshOptions {
+    /** How far the mesh may be off the shape, in mm. 0.2% of the shape's size where not given. */
+    deflection?: number;
+    /** Gives positions and normals as Float64Arrays, for a shape that is yet to be placed. */
+    exact?: boolean;
+    /** For one part of a file of many, whose bytes are given away. */
+    small?: boolean;
+}
 export interface Context {
     progress(event: Progress): void;
     signal?: AbortSignal;

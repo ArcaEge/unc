@@ -16,10 +16,10 @@ export const step = {
         '.brep': { label: 'BREP', tier: 'exchange' },
         '.brp': { label: 'BREP', tier: 'exchange' },
     },
-    async open({ buffer, extension, name }, { mesher }) {
+    async open({ buffer, extension, name }, { mesher, progress, signal }) {
         const worker = mesher();
         try {
-            return named(await readStepFile(buffer, (bytes, kind) => worker.mesh(bytes, kind), KIND[extension] || 'step'), name);
+            return named(await readStepFile(buffer, worker, KIND[extension] || 'step', { name, progress, signal }), name);
         } finally {
             worker.stop();
         }

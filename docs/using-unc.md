@@ -63,7 +63,7 @@ await unc.open(await readFile('bracket.step'), { name: 'bracket.step' });
 
 ### Progress
 
-`stage` is `downloading` (with `received` and `total`), `unpacking`, `reading`, `placing` (with `name`) or `meshing` (with `name`, `done` and `total`). unc gives facts and leaves the wording to you.
+`stage` is `downloading` (with `received` and `total`), `unpacking`, `reading`, `placing` (with `name`) or `meshing` (with `name`, `done` and `total`). A `meshing` event may also have `share`: how far the whole opening is, from 0 to 1, for a loading bar. It never goes back, and comes several times a second while a STEP, IGES or BREP file is meshed. unc gives facts and leaves the wording to you.
 
 ### Errors
 
@@ -75,9 +75,9 @@ A failed opening rejects with an `Error` whose message finishes a sentence like 
 createUnc({ plugins: [], occtBase: 'https://example.com/occt/', mesher })
 ```
 
-FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetched when the first one is opened, from jsDelivr unless `occtBase` names a folder with `occt-import-js.js` and `occt-import-js.wasm` in it. A document with several big shapes is meshed by up to three workers, which share one download.
+FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetched when the first one is opened, from jsDelivr unless `occtBase` names a folder with `occt-import-js.js` and `occt-import-js.wasm` in it. A document with several big shapes is meshed by up to three workers, which share one download. A STEP file larger than about 1.5 MB is divided, and its parts meshed by as many workers as the device has cores for, less one for the page, and eight at most: three where the browser says there is less than 8 GB of memory, one with less than 4 GB, and two on a phone or tablet that doesn't say.
 
-In Node there is no such worker, so pass a `mesher`: [test/occt.js](../test/occt.js) is one.
+In Node there is no such worker, so pass a `mesher`: [test/occt.js](../test/occt.js) is one. With `workers`, how many parts of a file it meshes at once, big STEP files are divided for it too. That is quicker even with one, since OpenCascade is slow with files of many parts.
 
 ### In a page with no bundler
 
@@ -101,7 +101,7 @@ unc is plain ES modules and works as it is, served from your own site (its worke
 
 Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/cm³, angles in radians. Matrices are 16 numbers in column order, as three.js keeps them. Colours are RGB from 0 to 1.
 
-- `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies saved hidden that have no shape here). Positions are already applied, so everything draws where it is.
+- `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies that have no shape here: saved hidden, or, in a STEP file, beyond OpenCascade). Positions are already applied, so everything draws where it is.
 - A body's `triangles` are unindexed, nine numbers each, with `normals` to match. `faceStarts` is the first triangle of each face, `edges` the outlines as line segments and `edgeStarts` the first segment of each edge.
 - `color` is one colour for the body; `colors`, where there is one, a colour for every corner. `opacity` is there for a body one can see through, such as glass.
 - A sketch's `lines` are segments, with `lineStarts` as for edges.

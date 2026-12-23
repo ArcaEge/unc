@@ -120,3 +120,87 @@ export function zipOf(files) {
     view.setUint32(16, at, true);
     return joined([...parts, list, end]);
 }
+
+// ---------- STEP files with assemblies ----------
+
+// A STEP file in the making: add(text) gives the new record's reference.
+export function stepWriter() {
+    const lines = [];
+    const add = (record) => { lines.push(`#${lines.length + 1}=${record};`); return `#${lines.length}`; };
+    // Always with a point, and with a capital E.
+    const real = (x) => String(x).toUpperCase().replace(/^(-?\d+)(?![\d.])/, '$1.');
+    const point = (p) => add(`CARTESIAN_POINT('',(${p.map(real).join(',')}))`);
+    const way = (d) => add(`DIRECTION('',(${d.map(real).join(',')}))`);
+    const place = (at = [0, 0, 0], z = [0, 0, 1], x = [1, 0, 0]) => add(`AXIS2_PLACEMENT_3D('',${point(at)},${way(z)},${way(x)})`);
+    const length = add('(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))');
+    const angle = add('(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))');
+    const solidAngle = add('(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())');
+    const unsure = add(`UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-5),${length},'distance_accuracy_value','')`);
+    const context = add(`(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((${unsure}))GLOBAL_UNIT_ASSIGNED_CONTEXT((${length},${angle},${solidAngle}))REPRESENTATION_CONTEXT('',''))`);
+    const program = add("APPLICATION_CONTEXT('automotive_design')");
+    const productContext = add(`PRODUCT_CONTEXT('',${program},'mechanical')`);
+    const designContext = add(`PRODUCT_DEFINITION_CONTEXT('part definition',${program},'design')`);
+
+    // A prism: an outline of [x, y] corners, counterclockwise, from z 0 to
+    // `height`, moved by `at`. Gives its shell and its faces: bottom, top and
+    // one for each side.
+    function prism(outline, height, at = [0, 0, 0], kind = 'CLOSED_SHELL') {
+        const n = outline.length;
+        const corners = [0, height].flatMap((z) => outline.map(([x, y]) => [x + at[0], y + at[1], z + at[2]]));
+        const points = corners.map(point);
+        const vertices = points.map((p) => add(`VERTEX_POINT('',${p})`));
+        const minus = (a, b) => a.map((x, k) => x - b[k]);
+        const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+        const edges = new Map();
+        const edge = (a, b) => {
+            const [from, to] = [Math.min(a, b), Math.max(a, b)];
+            const key = `${from} ${to}`;
+            if (!edges.has(key)) edges.set(key, add(`EDGE_CURVE('',${vertices[from]},${vertices[to]},${add(`LINE('',${points[from]},${add(`VECTOR('',${way(unit(minus(corners[to], corners[from])))},1.)`)})`)},.T.)`));
+            return add(`ORIENTED_EDGE('',*,*,${edges.get(key)},${a < b ? '.T.' : '.F.'})`);
+        };
+        const face = (loop, normal) => {
+            const sides = loop.map((a, k) => edge(a, loop[(k + 1) % loop.length]));
+            const bound = add(`FACE_OUTER_BOUND('',${add(`EDGE_LOOP('',(${sides.join(',')}))`)},.T.)`);
+            const axes = add(`AXIS2_PLACEMENT_3D('',${points[loop[0]]},${way(normal)},${way(unit(minus(corners[loop[1]], corners[loop[0]])))})`);
+            return add(`ADVANCED_FACE('',(${bound}),${add(`PLANE('',${axes})`)},.T.)`);
+        };
+        const around = outline.map((_, k) => k);
+        const faces = [
+            face([...around].reverse(), [0, 0, -1]),
+            face(around.map((k) => k + n), [0, 0, 1]),
+            ...around.map((k) => {
+                const next = (k + 1) % n;
+                const [dx, dy] = [outline[next][0] - outline[k][0], outline[next][1] - outline[k][1]];
+                return face([k, next, next + n, k + n], unit([dy, -dx, 0]));
+            }),
+        ];
+        return { shell: add(`${kind}('',(${faces.join(',')}))`), faces };
+    }
+    const box = ([x, y, z], at) => prism([[0, 0], [x, 0], [x, y], [0, y]], z, at);
+    const solid = ({ shell }, name = '') => add(`MANIFOLD_SOLID_BREP('${name}',${shell})`);
+
+    // A product showing these items, or none for an assembly.
+    function product(name, items = [], kind = 'ADVANCED_BREP_SHAPE_REPRESENTATION') {
+        const formation = add(`PRODUCT_DEFINITION_FORMATION('','',${add(`PRODUCT('${name}','${name}','',(${productContext}))`)})`);
+        const definition = add(`PRODUCT_DEFINITION('design','',${formation},${designContext})`);
+        const shown = add(`${items.length ? kind : 'SHAPE_REPRESENTATION'}('',(${[place(), ...items].join(',')}),${context})`);
+        add(`SHAPE_DEFINITION_REPRESENTATION(${add(`PRODUCT_DEFINITION_SHAPE('','',${definition})`)},${shown})`);
+        return { definition, shown };
+    }
+    // Puts `part` in `whole`, moved to `at` with its z and x axes turned.
+    function use(whole, part, at, z, x) {
+        const occurrence = add(`NEXT_ASSEMBLY_USAGE_OCCURRENCE('${lines.length}','','',${whole.definition},${part.definition},$)`);
+        const move = add(`ITEM_DEFINED_TRANSFORMATION('','',${place()},${place(at, z, x)})`);
+        const relation = add(`(REPRESENTATION_RELATIONSHIP('','',${part.shown},${whole.shown})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(${move})SHAPE_REPRESENTATION_RELATIONSHIP())`);
+        add(`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(${relation},${add(`PRODUCT_DEFINITION_SHAPE('','',${occurrence})`)})`);
+    }
+    function colour(item, [r, g, b]) {
+        const area = add(`FILL_AREA_STYLE('',(${add(`FILL_AREA_STYLE_COLOUR('',${add(`COLOUR_RGB('',${real(r)},${real(g)},${real(b)})`)})`)}))`);
+        const side = add(`SURFACE_SIDE_STYLE('',(${add(`SURFACE_STYLE_FILL_AREA(${area})`)}))`);
+        const style = add(`PRESENTATION_STYLE_ASSIGNMENT((${add(`SURFACE_STYLE_USAGE(.BOTH.,${side})`)}))`);
+        return add(`STYLED_ITEM('',(${style}),${item})`);
+    }
+    // The file's bytes, `padding` bytes larger than they need be.
+    const done = (padding = 0) => text(`ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('made up','2020-01-01T00:00:00',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n/*${' '.repeat(padding)}*/\n${lines.join('\n')}\nENDSEC;\nEND-ISO-10303-21;\n`);
+    return { add, place, prism, box, solid, product, use, colour, context, done };
+}

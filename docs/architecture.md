@@ -63,7 +63,21 @@ Browsers don't tell a page what it takes, so it is added up: the meshes kept, th
 
 Once a Fusion design is open and the page is idle, its history is read and the faces of a few likely steps are meshed, so that the first rollback is quick (`core/background.js`, `getReady` in `formats/fusion/rollback.js`). A rollback that is asked for goes first. Opening another file, calling off the opening or `dispose()` stops it. It is left out for big files on a device short of memory, and in Node.
 
-OpenCascade has a worker too, and up to two more while big FreeCAD shapes wait for it (`occt/mesher.js`), as far as the device has cores and memory for them. The first worker compiles OpenCascade and hands it to the others, so it is fetched once.
+OpenCascade has a worker too, and up to two more while big FreeCAD shapes wait for it (`occt/mesher.js`), as far as the device has cores and memory for them. The pieces of a big STEP file get up to eight. The first worker compiles OpenCascade and hands it to the others, so it is fetched once.
+
+## Big STEP files
+
+OpenCascade works on one core, in at most 2 GB, and slows down by the square of an assembly's parts, so a STEP file of more than about 1.5 MB is divided (`formats/step/pieces.js`, with `split.js` in a worker of its own):
+
+1. `graph.js` finds the file's records and what refers to what, as places in the file's bytes.
+2. OpenCascade is given an *outline*: all of the file but its shapes, each of which is a triangle instead, whose size says which it is (`stand-in.js`). That gives the tree, the order, the names and the colours just as OpenCascade makes them, and where each triangle ended up says where the shape goes. So nothing here has to know what OpenCascade makes of products, units and styles. Anything unusual is left in the outline as it is, and comes out meshed.
+3. The shapes are written to small files of about 1 MB each, some to a file, and meshed by as many workers as there are. One that is used several times, or that the file has several copies of, is meshed once.
+4. A solid that is most of the file is divided too, by its faces (`share.js`), where every edge has a face on both sides and all agree on which way is out. How OpenCascade divides an edge goes by the curved faces beside it, so each part has those around its own as well, and throws them away. Its faces are coloured by number (`numbers.js`), to be put back in order (`join.js`). Where two parts don't meet all the same, the faces between them are meshed again together, and in the end the whole solid is.
+5. What a piece doesn't give is tried by itself, and only then left out and named. If anything else fails, the whole file is meshed in one go, as small ones are.
+
+How finely everything is meshed is a share of the whole design's size, which no piece can tell. `bounds.js` works it out as OpenCascade does, quirks and all: a box around each face, which for a spline goes around the points that shape it. A big assembly's outline takes a while, so the meshing starts by where the file's own tree seems to put things (`places.js`), and starts over if the outline says otherwise. Where the outline would be waited for, it is done as several, each with some of the shapes.
+
+A worker whose OpenCascade has grown past 600 MB, or has failed, is replaced before its next piece, since WebAssembly's memory never shrinks.
 
 ## What is kept
 

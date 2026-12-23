@@ -2,7 +2,7 @@
 // exact shapes.
 
 import { unzipEntry } from '../../core/zip.js';
-import { fusionShape } from '../../export/fusion-shape.js';
+import { kernelShape } from '../../export/kernel-shape.js';
 import { readBrepShape } from './brep.js';
 import { entryEnding, tagsIn, utf16 } from './bytes.js';
 import { readComponents, readShapes } from './components.js';
@@ -192,7 +192,7 @@ export async function drawExact(segment, entries, appearanceOf) {
             exact: async (at, placed) => {
                 const { k } = shapes.get(id)[at];
                 const numbers = await readShape(files.get(id).entry, k);
-                return numbers && fusionShape(numbers, placed);
+                return numbers && kernelShape(numbers, placed);
             },
             bodies: (shapes.get(id) || []).map((brep, k) => {
                 const triangles = matrix ? place(brep.triangles.slice(), matrix) : brep.triangles;

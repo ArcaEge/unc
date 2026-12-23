@@ -142,7 +142,7 @@ export function meshFaces(bytes) {
 }
 
 // One body's exact shape, the `k`-th of those sabBodies gives, as numbers
-// (crates/fusion/src/shape.rs says which; export/fusion-shape.js reads them),
+// (crates/fusion/src/shape.rs says which; export/kernel-shape.js reads them),
 // or null.
 export function sabShape(file, number, k) {
     const e = exportsOf();

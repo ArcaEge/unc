@@ -93,3 +93,31 @@ pub extern "C" fn ps_bodies(handle: usize, state: usize) -> i32 {
         }
     }
 }
+
+/// One of a state's bodies as its exact shape, in `result` (crates/parasolid's
+/// shape.rs says how): 1, 0 for none, or -1 with the reason in `text`.
+#[no_mangle]
+pub extern "C" fn ps_shape(handle: usize, state: usize, body: usize) -> i32 {
+    unsafe {
+        TEXT = Vec::new();
+        let Some(file) = PS_FILES.get_mut(handle).and_then(|f| f.as_mut()) else {
+            TEXT = b"no such file".to_vec();
+            return -1;
+        };
+        let Some(s) = file.states.get(state) else {
+            TEXT = b"no such state".to_vec();
+            return -1;
+        };
+        match ps::shape::body_shape(&s.nodes, &mut file.names, body) {
+            Err(e) => {
+                TEXT = e.0.as_bytes().to_vec();
+                -1
+            }
+            Ok(None) => 0,
+            Ok(Some(shape)) => {
+                RESULT = shape;
+                1
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@
 // of flat faces.
 
 import { facets } from './facets.js';
-import { around, helixCurve, helixPoint, helixSurface, ovalSurface, splinePoint } from './splines.js';
+import { around, helixCurve, helixPoint, helixSurface, ovalSurface, pinchedSurface, splinePoint, sweptSurface } from './splines.js';
 import { cross, dot, length, scale as scaled, unit } from '../core/vectors.js';
 
 // Lengths are in centimetres here, and in millimetres in the file.
@@ -24,7 +24,7 @@ const flag = (value) => (value ? '.T.' : '.F.');
 export const text = (value) => `'${String(value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "''").replace(/[^\x20-\x7e]+/g, (run) => `\\X2\\${Array.from({ length: run.length }, (_, k) => run.charCodeAt(k).toString(16).toUpperCase().padStart(4, '0')).join('')}\\X0\\`)}'`;
 
 // Gives the file in pieces. `parts` are { name, bodies }, each body { name,
-// color, shape, triangles } with the shape as fusion-shape.js gives it, or
+// color, shape, triangles } with the shape as kernel-shape.js gives it, or
 // null. `onBody` hears of each before it is written, and can be waited for.
 export async function writeStep(parts, { name = 'Design', date = new Date(), onBody = () => {} } = {}) {
     const pieces = [];
@@ -153,17 +153,19 @@ function geometry(add) {
         return add(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${degrees[0]},${degrees[1]},${places},.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${u[0]},${v[0]},${u[1]},${v[1]},.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(${weights})REPRESENTATION_ITEM('')SURFACE())`);
     };
 
+    const ellipse = ({ centre, major, minor }) => {
+        const [r, s] = [length(major), length(minor)];
+        const normal = cross(major, minor);
+        if (Math.abs(r - s) < 1e-9 * r) return add(`CIRCLE('',${axes(centre, normal, major)},${real(r * MM)})`);
+        return r > s
+            ? add(`ELLIPSE('',${axes(centre, normal, major)},${real(r * MM)},${real(s * MM)})`)
+            : add(`ELLIPSE('',${axes(centre, normal, minor)},${real(s * MM)},${real(r * MM)})`);
+    };
+    // The run of a curve that an edge takes, and all of one that a surface is
+    // made from.
     const curveOf = (curve, a, b, from, to) => {
         if (curve.kind === 'line') return add(`LINE('',${point(a)},${vector(b.map((v, k) => v - a[k]))})`);
-        if (curve.kind === 'ellipse') {
-            const { centre, major, minor } = curve;
-            const [r, s] = [length(major), length(minor)];
-            const normal = cross(major, minor);
-            if (Math.abs(r - s) < 1e-9 * r) return add(`CIRCLE('',${axes(centre, normal, major)},${real(r * MM)})`);
-            return r > s
-                ? add(`ELLIPSE('',${axes(centre, normal, major)},${real(r * MM)},${real(s * MM)})`)
-                : add(`ELLIPSE('',${axes(centre, normal, minor)},${real(s * MM)},${real(r * MM)})`);
-        }
+        if (curve.kind === 'ellipse') return ellipse(curve);
         const [lo, hi] = from < to ? [from, to] : [to, from];
         const spline = curve.kind === 'helix' ? helixCurve(curve, lo, hi) : around(curve, lo, hi);
         // Its ends are where the edge's are, or it was misread.
@@ -171,6 +173,11 @@ function geometry(add) {
         const ends = [[spline.points[0], first], [spline.points[spline.points.length - 1], last]];
         if (ends.some(([p, q]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 0.02)) throw new Error("an edge's curve misses its ends");
         return splineCurve(spline);
+    };
+
+    const wholeCurve = (curve) => {
+        if (curve.kind === 'line') return add(`LINE('',${point(curve.point)},${vector(curve.direction)})`);
+        return curve.kind === 'ellipse' ? ellipse(curve) : splineCurve(curve);
     };
 
     // A surface, and whether its normal is the other way from the one the
@@ -190,14 +197,19 @@ function geometry(add) {
         if (kind === 'sphere') return [add(`SPHERICAL_SURFACE('',${axes(surface.centre, [0, 0, 1], [1, 0, 0])},${real(Math.abs(surface.radius) * MM)})`), surface.radius < 0];
         if (kind === 'torus') {
             const { centre, axis, major, minor } = surface;
-            const [r, s] = [real(Math.abs(major) * MM), real(Math.abs(minor) * MM)];
-            // One whose tube reaches its axis is the outside of that, or (with
-            // a major radius below zero) the lemon inside.
-            const placed = axes(centre, axis);
-            const made = Math.abs(major) < Math.abs(minor) ? `DEGENERATE_TOROIDAL_SURFACE('',${placed},${r},${s},${flag(major > 0)})` : `TOROIDAL_SURFACE('',${placed},${r},${s})`;
-            return [add(made), minor < 0];
+            // One whose tube reaches its axis crosses itself there, and is
+            // only read right as the part of it that is meant.
+            if (Math.abs(major) < Math.abs(minor)) return [splineSurface(pinchedSurface(surface)), minor < 0];
+            return [add(`TOROIDAL_SURFACE('',${axes(centre, axis, surface.across)},${real(Math.abs(major) * MM)},${real(Math.abs(minor) * MM)})`), minor < 0];
         }
         if (kind === 'spline') return [splineSurface(surface), surface.turned];
+        if (kind === 'swept' && surface.curve.kind === 'spline') return [splineSurface(sweptSurface(surface, rings().flat())), Boolean(surface.turned)];
+        if (kind === 'swept') return [add(`SURFACE_OF_LINEAR_EXTRUSION('',${wholeCurve(surface.curve)},${vector(surface.along)})`), Boolean(surface.turned)];
+        if (kind === 'spun') return [add(`SURFACE_OF_REVOLUTION('',${wholeCurve(surface.curve)},${add(`AXIS1_PLACEMENT('',${point(surface.point)},${direction(surface.axis)})`)})`), Boolean(surface.turned)];
+        if (kind === 'offset') {
+            const [under, other] = surfaceOf(surface.under, rings);
+            return [add(`OFFSET_SURFACE('',${under},${real(surface.distance * (other ? -1 : 1) * MM)},.F.)`), other];
+        }
         // A helix's: which way it faces is told by its boundary.
         const { spline, facing } = helixSurface(surface, rings());
         return [splineSurface(spline), facing ? 'against' : 'along'];

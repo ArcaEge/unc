@@ -9,6 +9,9 @@ export function giveExact(body, read) {
     return body;
 }
 
+// What reads a body's, or null: for another made from it.
+export const exactOf = (body) => readers.get(body) || null;
+
 // For every body of a design that has none of its own: read(body).
 export const exactFrom = (design, read) => giveExact(design, read);
 

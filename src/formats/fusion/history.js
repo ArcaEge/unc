@@ -1,7 +1,7 @@
 // The bodies as they were at each step of the timeline.
 
 import { giveExact } from '../../core/exact.js';
-import { fusionShape } from '../../export/fusion-shape.js';
+import { kernelShape } from '../../export/kernel-shape.js';
 import { findUtf16 } from './bytes.js';
 import { centreOfMass, nameOf, surfaceArea } from './names.js';
 import { place, rotate } from './scene.js';
@@ -139,7 +139,7 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
     };
     const exactly = async (number, k, matrix = m) => {
         const numbers = await at.shape(number, k);
-        return numbers && fusionShape(numbers, matrix);
+        return numbers && kernelShape(numbers, matrix);
     };
     const stateAt = async (number) => (await at.state(number)).flatMap((brep, k) => drawnAt(brep).map((body) => giveExact(body, () => exactly(number, k))));
     const drawnAt = (brep) => {

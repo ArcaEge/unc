@@ -12,7 +12,8 @@
 // from their exact shapes (crates/parasolid); this unpacks the
 // transmits from SolidWorks' frames and names the states.
 
-import { closeParasolid, openParasolid, parasolidBodies } from '../../kernels/parasolid.js';
+import { massOf } from '../../core/mass.js';
+import { closeParasolid, openParasolid, parasolidBodies, parasolidShape } from '../../kernels/parasolid.js';
 import { BASE_SCHEMA } from './schema.js';
 
 // The base schema as the module takes it: a type a line, its number first.
@@ -22,7 +23,8 @@ const schemaText = () => (schema ??= Object.entries(BASE_SCHEMA).map(([number, t
 // Every state the history keeps, oldest first (the last is the partition
 // itself): `names` holds each state's feature names, and `state(index)`
 // meshes that state's bodies as { body, triangles, normals, faceStarts,
-// faceIds, approximate }.
+// faceIds, approximate }; `shape(index, k)` gives the exact shape of the k-th
+// of them, as numbers, or null.
 export function readHistory(partition, deltas) {
     const { file, states } = openParasolid(partition, deltas, schemaText());
     return {
@@ -31,8 +33,18 @@ export function readHistory(partition, deltas) {
             if (!(index >= 0 && index < states.length)) throw new Error('no such state');
             return parasolidBodies(file, index);
         },
+        shape: (index, k) => parasolidShape(file, index, k),
         close: () => closeParasolid(file),
     };
+}
+
+// The exact shapes of the finished bodies, and what their own meshes hold, to
+// tell whether they are what the file draws. None if one can't be read.
+export function finishedShapes(history) {
+    const last = history.names.length - 1;
+    const meshes = history.state(last).map((body) => body.triangles);
+    const shapes = meshes.map((_, k) => history.shape(last, k));
+    return shapes.every(Boolean) ? { shapes, mass: massOf(meshes) } : { shapes: [], mass: null };
 }
 
 // ---------- SolidWorks' frames ----------

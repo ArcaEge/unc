@@ -3,8 +3,9 @@
 // seconds, and the timeline should stay draggable meanwhile.
 
 import { printOf } from '../../core/kept.js';
+import { massOf } from '../../core/mass.js';
 import { memorySize, ready } from '../../kernels/module.js';
-import { partitionTransmits, readHistory } from './parasolid.js';
+import { finishedShapes, partitionTransmits, readHistory } from './parasolid.js';
 
 // The handler is set at once and each message waits for the WebAssembly
 // module: a worker that waited for it at the top would drop the messages it
@@ -36,6 +37,16 @@ onmessage = async ({ data }) => {
                 return { triangles, normals, faceStarts, print: printOf({ triangles, normals, faceStarts }) };
             });
             postMessage({ id, bodies, memory: memorySize() }, transfer);
+            return;
+        }
+        if (kind === 'shape') {
+            const shape = histories.get(key)?.shape(data.index, data.body) || null;
+            postMessage({ id, shape }, shape ? [shape.buffer] : []);
+            return;
+        }
+        if (kind === 'finished') {
+            const { shapes, mass } = finishedShapes(histories.get(key));
+            postMessage({ id, shapes, mass }, shapes.map((shape) => shape.buffer));
         }
     } catch (error) {
         postMessage({ id, error: String(error?.message || error) });

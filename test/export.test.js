@@ -5,6 +5,10 @@ import test from 'node:test';
 import { createUnc } from '../src/index.js';
 import { giveExact } from '../src/core/exact.js';
 import { mended } from '../src/export/facets.js';
+import { joinShapes } from '../src/export/kernel-shape.js';
+import { pinchedSurface, sweptSurface } from '../src/export/splines.js';
+import { readBrepShape } from '../src/formats/freecad/brep-shape.js';
+import { massOf, sameMass } from '../src/core/mass.js';
 import { stlBox, threemfBox } from './files.js';
 import { mesher } from './occt.js';
 
@@ -14,7 +18,7 @@ const again = async ({ blob, extension }) => unc.open(blob, { name: `again.${ext
 const all = (design) => design.components.flatMap(({ bodies }) => bodies);
 const partsOf = (design) => design.components.filter(({ bodies }) => bodies.length).map(({ name, bodies }) => ({ name, bodies }));
 
-// A cylinder of radius 1 and height 2 cm, as fusion-shape.js would give it.
+// A cylinder of radius 1 and height 2 cm, as kernel-shape.js would give it.
 const circle = (z) => ({ kind: 'ellipse', centre: [0, 0, z], major: [1, 0, 0], minor: [0, 1, 0] });
 const cylinder = () => ({
     vertices: [[1, 0, 0], [1, 0, 2]],
@@ -62,6 +66,199 @@ test('writes a known shape with its true surfaces', async () => {
     const pin = all(back).find(({ color }) => color?.[0] > 0.9 && color[1] < 0.1);
     // Closer to a cylinder than the eight sides it was drawn with (5.66).
     near(back.properties([pin]).volume, 2 * Math.PI, 0.12);
+});
+
+test('writes a rod swept, spun and offset as the solid it is', async () => {
+    const design = await unc.open(new Blob([stlBox([1, 1, 1])]), { name: 'box.stl' });
+    const line = { kind: 'line', point: [1, 0, 0], direction: [0, 0, 1] };
+    const slim = { kind: 'cone', centre: [0, 0, 0], axis: [0, 0, 1], major: [0.75, 0, 0], sine: 0, cosine: 1, ratio: 1 };
+    for (const [surface, entity] of [
+        [{ kind: 'swept', curve: circle(0), along: [0, 0, 1] }, 'SURFACE_OF_LINEAR_EXTRUSION'],
+        [{ kind: 'spun', curve: line, point: [0, 0, 0], axis: [0, 0, 1] }, 'SURFACE_OF_REVOLUTION'],
+        [{ kind: 'offset', under: slim, distance: 0.25 }, 'OFFSET_SURFACE'],
+    ]) {
+        const shape = cylinder();
+        shape.shells[0].faces[2].surface = surface;
+        const body = giveExact({ name: 'Rod', triangles: drum() }, async () => shape);
+        const made = await design.export([{ name: 'Rod', bodies: [body] }], 'step');
+        assert.deepEqual(made.flat, [], entity);
+        assert.equal((await made.blob.text()).match(new RegExp(`${entity}\\(`, 'g')).length, 1);
+        const back = await again(made);
+        near(back.properties(all(back)).volume, 2 * Math.PI, 0.12);
+    }
+});
+
+// Where a spline surface of weighted points is at the start of both ways round.
+const corner = ({ points }) => points[0][0].slice(0, 3);
+
+test('keeps to the part of a crossed torus that is meant', () => {
+    // A tube of radius 5 turned 3 from its axis reaches 8 out; its inside, 2.
+    for (const [major, reach] of [[3, 8], [-3, 2]]) {
+        const { points } = pinchedSurface({ centre: [0, 0, 0], axis: [0, 0, 1], major, minor: 5 });
+        const out = points[0].map(([x, y]) => Math.hypot(x, y));
+        // Every other one is on the tube itself.
+        points[0].forEach(([, , z], k) => {
+            if (k % 2) return;
+            near(Math.hypot(out[k] - major, z), 5, 1e-9);
+            assert.ok(out[k] <= reach + 1e-9);
+        });
+        // It meets the axis at 4 up and 4 down.
+        near(out[0], 0, 1e-9);
+        near(points[0][0][2], -4, 1e-9);
+        near(points[0].at(-1)[2], 4, 1e-9);
+    }
+});
+
+test('sweeps a spline as far as its face goes', () => {
+    const curve = { kind: 'spline', degree: 1, knots: [0, 0, 1, 1], points: [[0, 0, 0, 1], [1, 0, 0.5, 1]] };
+    const swept = sweptSurface({ curve, along: [0, 0, -2] }, [[0, 0, 3], [1, 0, -1]]);
+    const heights = swept.points.flat().map((p) => p[2]);
+    assert.ok(Math.min(...heights) < -1 && Math.max(...heights) > 3);
+    assert.equal(corner(swept)[0], 0);
+});
+
+test('joins bodies drawn as one, and tells whether they are what is drawn', () => {
+    const two = joinShapes([cylinder(), cylinder()]);
+    assert.deepEqual([two.vertices.length, two.edges.length], [4, 4]);
+    assert.deepEqual(two.shells.map(({ lump }) => lump), [0, 1]);
+    assert.deepEqual(two.shells[1].faces[2].loops, [[{ edge: 2, backwards: false }], [{ edge: 3, backwards: true }]]);
+    assert.equal(two.edges[3].a, 3);
+    const moved = drum().map((v, k) => (k % 3 === 0 ? v + 50 : v));
+    const [here, there] = [massOf([drum()]), massOf([moved])];
+    near(here.volume, 5.657, 0.001);
+    near(here.centre[2], 1, 1e-6);
+    assert.ok(!sameMass(here, there));
+    assert.ok(sameMass(here, there, ([x, y, z]) => [x + 50, y, z]));
+    assert.ok(!sameMass(here, massOf([drum(), moved])));
+});
+
+// A cylinder of radius 5 and height 10 mm as OpenCascade writes one, laid
+// along x and then moved 100 mm that way.
+const LAID = `DBRep_DrawableShape
+
+CASCADE Topology V3, (c) Open Cascade
+Locations 3
+1
+1.11022302462516e-16               0               1               0 
+              0               1               0               0 
+             -1               0 1.11022302462516e-16               0 
+1
+              1               0               0             100 
+              0               1               0               0 
+              0               0               1               0 
+2  1 1 2 1 0
+Curve2ds 6
+1 0 10 1 0 
+2 0 0 1 0 -0 1 5
+1 6.2831853071795862 -0 0 1 
+1 0 -0 0 1 
+1 0 0 1 0 
+2 0 0 1 0 -0 1 5
+Curves 3
+2 0 0 10 0 0 1 1 0 -0 -0 1 0 5
+1 5 -1.2246467991473533e-15 0 0 0 1 
+2 0 0 0 0 0 1 1 0 -0 -0 1 0 5
+Polygon3D 0
+PolygonOnTriangulations 0
+Surfaces 3
+2 0 0 0 0 0 1 1 0 -0 -0 1 0 5
+1 0 0 10 0 0 1 1 0 -0 -0 1 0 
+1 0 0 0 0 0 1 1 0 -0 -0 1 0 
+Triangulations 0
+
+TShapes 13
+Ve
+1e-07
+5 -1.22464679914735e-15 10
+0 0
+
+0101101
+*
+Ed
+ 1e-07 1 1 0
+1  1 0 0 6.28318530717959
+2  1 1 0 0 6.28318530717959
+2  2 2 0 0 6.28318530717959
+0
+
+0101000
++13 0 -13 0 *
+Ve
+1e-07
+5 -1.22464679914735e-15 0
+0 0
+
+0101101
+*
+Ed
+ 1e-07 1 1 0
+1  2 0 0 10
+3  3 4CN 1 0 0 10
+0
+
+0101000
+-13 0 +11 0 *
+Ed
+ 1e-07 1 1 0
+1  3 0 0 6.28318530717959
+2  5 1 0 0 6.28318530717959
+2  6 3 0 0 6.28318530717959
+0
+
+0101000
++11 0 -11 0 *
+Wi
+
+0101100
+-12 0 +10 0 +9 0 -10 0 *
+Fa
+0  1e-07 1 0
+
+0111000
++8 0 *
+Wi
+
+0101100
++12 0 *
+Fa
+0  1e-07 2 0
+
+0111000
++6 0 *
+Wi
+
+0101100
+-9 0 *
+Fa
+0  1e-07 3 0
+
+0111000
+-4 0 *
+Sh
+
+0101100
++7 0 +5 0 -3 0 *
+So
+
+1100000
++2 0 *
+
++1 3 `;
+
+test('reads a FreeCAD shape as its own surfaces, where its places put it', async () => {
+    const shape = readBrepShape(LAID, [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0]);
+    const [{ faces }] = shape.shells;
+    assert.deepEqual(faces.map(({ surface }) => surface.kind).sort(), ['cone', 'plane', 'plane']);
+    for (const [x] of shape.vertices) assert.ok(Math.abs(x - 10) < 1e-9 || Math.abs(x - 11) < 1e-9, `${x}`);
+    // Each edge is gone along once each way.
+    const uses = new Map();
+    for (const { edge, backwards } of faces.flatMap(({ loops }) => loops.flat())) uses.set(edge, (uses.get(edge) || 0) + (backwards ? -1 : 1));
+    assert.deepEqual([...uses.values()], [0, 0, 0]);
+    const design = await unc.open(new Blob([stlBox([1, 1, 1])]), { name: 'box.stl' });
+    const made = await design.export([{ name: 'Rod', bodies: [giveExact({ name: 'Rod', triangles: drum() }, async () => shape)] }], 'step');
+    assert.deepEqual(made.flat, []);
+    const back = await again(made);
+    near(back.properties(all(back)).volume, Math.PI * 0.25, 0.02);
 });
 
 test('makes one that can\'t be written as it is of flat faces', async () => {

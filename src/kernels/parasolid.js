@@ -66,3 +66,13 @@ export function parasolidBodies(file, state) {
     }
     return out;
 }
+
+// The exact shape of one of a state's bodies, the `k`-th of those
+// parasolidBodies gives, as numbers (crates/parasolid/src/shape.rs says which;
+// export/kernel-shape.js reads them), or null.
+export function parasolidShape(file, state, k) {
+    const e = exportsOf();
+    const found = e.ps_shape(file, state, k);
+    if (found < 0) throw new Error(textOf());
+    return found ? new Float64Array(e.memory.buffer, e.result(), e.result_len()).slice() : null;
+}

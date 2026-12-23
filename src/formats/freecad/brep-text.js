@@ -4,9 +4,9 @@ import { IDENTITY, apply, invert, multiply } from './matrices.js';
 
 // A BREP text file is a set of numbered tables (locations, curves, surfaces,
 // triangulations) and then the shapes, each written as its geometry lines, a
-// line of seven flags and the list of its sub-shapes. Only what drawing
-// edges takes is read: the locations, the 3D curves, and each edge's curve,
-// parameter range and placement.
+// line of seven flags and the list of its sub-shapes. Drawing edges takes the
+// locations, the 3D curves, and each edge's curve, parameter range and
+// placement; brep-shape.js, which exports a shape, takes the surfaces too.
 
 class Tokens {
     constructor(text) { this.items = text.split(/\s+/).filter(Boolean); this.at = 0; }
@@ -29,7 +29,7 @@ function readLocations(tokens, count) {
                 const power = tokens.num();
                 const base = locations[index] || IDENTITY;
                 const step = power < 0 ? invert(base) : base;
-                for (let p = 0; p < Math.abs(power); p++) m = multiply(m, step);
+                for (let p = 0; p < Math.abs(power); p++) m = multiply(step, m);
             }
             locations.push(m);
         }
@@ -38,7 +38,9 @@ function readLocations(tokens, count) {
 }
 
 // One 3D curve, as a function of its parameter (and its natural range for
-// the closed ones), or null for a kind this reader doesn't evaluate.
+// the closed ones), or null for a kind this reader doesn't evaluate. `exact`
+// gives the run of it from one parameter to another as { curve, from, to,
+// ends }, the curve as export/step.js takes one, and `whole` all of it.
 function readCurve(tokens) {
     const type = tokens.num();
     const axis = () => ({ p: tokens.nums(3), n: tokens.nums(3), x: tokens.nums(3), y: tokens.nums(3) });
@@ -47,34 +49,38 @@ function readCurve(tokens) {
     case 1: {
         const p = tokens.nums(3);
         const d = tokens.nums(3);
-        return { kind: 'line', point: (t) => [0, 1, 2].map((i) => p[i] + t * d[i]) };
+        return known({ kind: 'line', point: (t) => [0, 1, 2].map((i) => p[i] + t * d[i]) }, { kind: 'line', point: p, direction: d });
     }
     case 2: {
         const a = axis();
         const r = tokens.num();
-        return { kind: 'conic', point: (t) => at(a, r * Math.cos(t), r * Math.sin(t)) };
+        return known({ kind: 'conic', point: (t) => at(a, r * Math.cos(t), r * Math.sin(t)) }, oval(a, r, r));
     }
     case 3: {
         const a = axis();
         const [major, minor] = tokens.nums(2);
-        return { kind: 'conic', point: (t) => at(a, major * Math.cos(t), minor * Math.sin(t)) };
+        return known({ kind: 'conic', point: (t) => at(a, major * Math.cos(t), minor * Math.sin(t)) }, oval(a, major, minor));
     }
     case 4: {
         const a = axis();
         const focal = tokens.num();
-        return { kind: 'free', point: (t) => at(a, (t * t) / (4 * focal), t) };
+        // A run of one is a quadratic spline, and so is a hyperbola's.
+        return bent({ kind: 'free', point: (t) => at(a, (t * t) / (4 * focal), t) }, (from, to) => [...at(a, (from * to) / (4 * focal), (from + to) / 2), 1]);
     }
     case 5: {
         const a = axis();
         const [major, minor] = tokens.nums(2);
-        return { kind: 'free', point: (t) => at(a, major * Math.cosh(t), minor * Math.sinh(t)) };
+        return bent({ kind: 'free', point: (t) => at(a, major * Math.cosh(t), minor * Math.sinh(t)) }, (from, to) => {
+            const [middle, w] = [(from + to) / 2, Math.cosh((to - from) / 2)];
+            return [...at(a, (major * Math.cosh(middle)) / w, (minor * Math.sinh(middle)) / w), w];
+        });
     }
     case 6: {
         const rational = tokens.num() === 1;
         const degree = tokens.num();
         const poles = [];
         for (let k = 0; k <= degree; k++) poles.push([...tokens.nums(3), rational ? tokens.num() : 1]);
-        return { kind: 'free', point: (t) => bezier(poles, t) };
+        return known({ kind: 'free', point: (t) => bezier(poles, t) }, { kind: 'spline', degree, knots: [...Array(degree + 1).fill(0), ...Array(degree + 1).fill(1)], points: poles });
     }
     case 7: {
         const rational = tokens.num() === 1;
@@ -87,8 +93,8 @@ function readCurve(tokens) {
         const knots = [];
         const mults = [];
         for (let k = 0; k < knotCount; k++) { knots.push(tokens.num()); mults.push(tokens.num()); }
-        const spline = bspline(poles, knots, mults, degree, periodic);
-        return { kind: 'free', spans: knots.length - 1, point: spline };
+        const [flat, unrolled] = unroll(poles, knots, mults, degree, periodic);
+        return known({ kind: 'free', spans: knots.length - 1, point: bspline(flat, unrolled, degree) }, { kind: 'spline', degree, knots: flat, points: unrolled });
     }
     case 8: {
         tokens.nums(2);
@@ -119,6 +125,67 @@ function readCurve(tokens) {
     }
 }
 
+// A curve with the whole of it as export/step.js takes one.
+const known = (curve, whole) => ({ ...curve, whole, exact: (from, to) => ({ curve: whole, from, to, ends: [curve.point(from), curve.point(to)] }) });
+const oval = (a, r, s) => ({ kind: 'ellipse', centre: a.p, major: a.x.map((v) => v * r), minor: a.y.map((v) => v * s) });
+const bent = (curve, middle) => ({ ...curve, exact: (from, to) => {
+    const ends = [curve.point(from), curve.point(to)];
+    return { curve: { kind: 'spline', degree: 2, knots: [from, from, from, to, to, to], points: [[...ends[0], 1], middle(from, to), [...ends[1], 1]] }, from, to, ends };
+} });
+
+// A surface, with OpenCascade's own axes, or null for a kind this doesn't know.
+function readSurface(tokens) {
+    const type = tokens.num();
+    const frame = () => ({ p: tokens.nums(3), n: tokens.nums(3), x: tokens.nums(3), y: tokens.nums(3) });
+    const whole = () => { const curve = readCurve(tokens); return curve?.whole || null; };
+    switch (type) {
+    case 1: return { kind: 'plane', frame: frame() };
+    case 2: return { kind: 'cone', frame: frame(), radius: tokens.num(), angle: 0 };
+    case 3: return { kind: 'cone', frame: frame(), radius: tokens.num(), angle: tokens.num() };
+    case 4: return { kind: 'sphere', frame: frame(), radius: tokens.num() };
+    case 5: return { kind: 'torus', frame: frame(), major: tokens.num(), minor: tokens.num() };
+    case 6: {
+        const along = tokens.nums(3);
+        const curve = whole();
+        return curve && { kind: 'swept', along, curve };
+    }
+    case 7: {
+        const [point, axis] = [tokens.nums(3), tokens.nums(3)];
+        const curve = whole();
+        return curve && { kind: 'spun', point, axis, curve };
+    }
+    case 8: {
+        const rational = tokens.nums(2).some(Boolean);
+        const degrees = tokens.nums(2);
+        const points = Array.from({ length: degrees[0] + 1 }, () => Array.from({ length: degrees[1] + 1 }, () => [...tokens.nums(3), rational ? tokens.num() : 1]));
+        return { kind: 'spline', turned: false, degrees, knots: degrees.map((d) => [...Array(d + 1).fill(0), ...Array(d + 1).fill(1)]), points };
+    }
+    case 9: {
+        const rational = tokens.nums(2).some(Boolean);
+        const periodic = tokens.nums(2).map((v) => v === 1);
+        const degrees = tokens.nums(2);
+        const [columns, rows, us, vs] = tokens.nums(4);
+        let points = Array.from({ length: columns }, () => Array.from({ length: rows }, () => [...tokens.nums(3), rational ? tokens.num() : 1]));
+        const run = (count) => { const pairs = Array.from({ length: count }, () => tokens.nums(2)); return [pairs.map(([knot]) => knot), pairs.map(([, times]) => times)]; };
+        const [u, v] = [run(us), run(vs)];
+        const [uKnots, across] = unroll(points, ...u, degrees[0], periodic[0]);
+        let vKnots;
+        points = across.map((row) => { const [knots, along] = unroll(row, ...v, degrees[1], periodic[1]); vKnots = knots; return along; });
+        return { kind: 'spline', turned: false, degrees, knots: [uKnots, vKnots], points };
+    }
+    case 10:
+        tokens.nums(4);
+        return readSurface(tokens);
+    case 11: {
+        const distance = tokens.num();
+        const under = readSurface(tokens);
+        return under && { kind: 'offset', distance, under };
+    }
+    default:
+        return null;
+    }
+}
+
 function bezier(poles, t) {
     const work = poles.map(([x, y, z, w]) => [x * w, y * w, z * w, w]);
     for (let level = work.length - 1; level > 0; level--) {
@@ -134,7 +201,7 @@ function bezier(poles, t) {
 // A periodic one is unrolled the way OpenCascade's BSplCLib does: degree + 1
 // - (first multiplicity) knots carried over from each end, and the poles
 // taken round again.
-function bspline(poles, knots, mults, degree, periodic) {
+function unroll(poles, knots, mults, degree, periodic) {
     const flat = [];
     knots.forEach((knot, k) => { for (let m = 0; m < mults[k]; m++) flat.push(knot); });
     let unrolled = poles;
@@ -149,6 +216,10 @@ function bspline(poles, knots, mults, degree, periodic) {
         const count = flat.length - degree - 1;
         unrolled = Array.from({ length: count }, (_, j) => poles[j % poles.length]);
     }
+    return [flat, unrolled];
+}
+
+function bspline(flat, unrolled, degree) {
     const homogeneous = unrolled.map(([x, y, z, w]) => [x * w, y * w, z * w, w]);
     const last = homogeneous.length - 1;
     return (t) => {
@@ -174,9 +245,11 @@ function bspline(poles, knots, mults, degree, periodic) {
 // polygons, surfaces, triangulations) can be stepped over whole.
 const SECTIONS = ['Locations', 'Curve2ds', 'Curves', 'Polygon3D', 'PolygonOnTriangulations', 'Surfaces', 'Triangulations', 'TShapes'];
 
-// Every edge in a BREP text, as a list of points along it (in millimetres,
-// placed), one list per edge. Binary BREP isn't read.
-export function readBrepEdges(source) {
+// A BREP text's tables: the locations, the curves and (if asked for) the
+// surfaces, each from 1 as the file counts them; the shapes, each { type, subs }
+// with what it takes besides (an edge's curve, a face's surface, a vertex's
+// point); and which of them is the whole. Binary BREP isn't read.
+export function readBrepTables(source, { surfaces: withSurfaces = false } = {}) {
     const lines = source.split(/\r?\n/);
     const starts = {};
     lines.forEach((line, k) => {
@@ -193,17 +266,21 @@ export function readBrepEdges(source) {
     };
 
     const locations = starts.Locations ? readLocations(block('Locations'), starts.Locations.count) : [IDENTITY];
-    const curves = [null];
-    if (starts.Curves) {
-        const tokens = block('Curves');
-        for (let k = 0; k < starts.Curves.count; k++) {
+    const table = (name, read) => {
+        const list = [null];
+        if (!starts[name]) return list;
+        const tokens = block(name);
+        for (let k = 0; k < starts[name].count; k++) {
             const before = tokens.at;
-            const curve = readCurve(tokens);
-            curves.push(curve);
+            const one = read(tokens);
+            list.push(one);
             // An unknown kind leaves the rest unreadable.
-            if (!curve && tokens.at === before + 1) break;
+            if (!one && tokens.at === before + 1) break;
         }
-    }
+        return list;
+    };
+    const curves = table('Curves', readCurve);
+    const surfaces = withSurfaces ? table('Surfaces', readSurface) : [];
 
     // The shapes, written last first: the k-th written is number count - k.
     const count = starts.TShapes.count;
@@ -220,11 +297,16 @@ export function readBrepEdges(source) {
             const parts = lines[k].trim().split(/\s+/).filter(Boolean);
             for (let p = 0; p < parts.length; p++) {
                 if (parts[p] === '*') { done = true; break; }
-                subs.push({ index: Math.abs(Number(parts[p])), location: Number(parts[++p]) });
+                subs.push({ sign: parts[p][0], index: Number(parts[p].slice(1)), location: Number(parts[++p]) });
             }
         }
+        // Numbered from the end, as the shapes are.
         const shape = { type, subs };
+        const numbers = (line) => (line || '').trim().split(/\s+/).map(Number);
+        if (type === 'Ve') shape.point = numbers(geometry[1]).slice(0, 3);
+        if (type === 'Fa') { const [, , index, location] = numbers(geometry[0]); shape.surface = { index, location }; }
         if (type === 'Ed') {
+            shape.degenerated = numbers(geometry[0])[3] === 1;
             for (const line of geometry.slice(1)) {
                 const t = line.trim().split(/\s+/).map(Number);
                 if (t[0] === 1) { shape.curve = { index: t[1], location: t[2], first: t[3], last: t[4] }; break; }
@@ -235,9 +317,16 @@ export function readBrepEdges(source) {
     // The root shape and its location follow the table.
     let root = null;
     for (; k < lines.length; k++) {
-        const match = lines[k].trim().match(/^[+\-]?(\d+)\s+(\d+)/);
-        if (match) { root = { index: Number(match[1]), location: Number(match[2]) }; break; }
+        const match = lines[k].trim().match(/^([+\-ie]?)(\d+)\s+(\d+)/);
+        if (match) { root = { sign: match[1] || '+', index: Number(match[2]), location: Number(match[3]) }; break; }
     }
+    return { locations, curves, surfaces, shapes, root };
+}
+
+// Every edge in a BREP text, as a list of points along it (in millimetres,
+// placed), one list per edge.
+export function readBrepEdges(source) {
+    const { locations, curves, shapes, root } = readBrepTables(source);
     if (!root) return [];
 
     const edges = [];
@@ -256,6 +345,7 @@ export function readBrepEdges(source) {
             return;
         }
         for (const sub of shape.subs) {
+            if (sub.sign !== '+' && sub.sign !== '-') continue;
             walk(sub.index, multiply(matrix, locations[sub.location] || IDENTITY), sub.location ? `${path}/${sub.location}` : path);
         }
     };

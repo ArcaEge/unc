@@ -4,9 +4,11 @@ import { bodyFrom } from '../../kernels/shared.js';
 import { appearances } from './appearances.js';
 import { faceColours, meshOf, paint, readFaces } from './display.js';
 import { readFeatures } from './features.js';
+import { partShapes } from './history.js';
 import { fileDetails, materialOf, previewBytes } from './info.js';
 import { jointsOf, readMates } from './mates.js';
 import { unescape } from '../../core/names.js';
+import { cross, dot, length } from '../../core/vectors.js';
 import { attributes, find, listSections, section, strings } from './sections.js';
 
 // A component's place as SolidWorks writes it: a 4×4 matrix by rows, its
@@ -22,6 +24,11 @@ function placement(text) {
     ];
 }
 
+// Whether a 3×4 only turns and moves things.
+function isTurn(m) {
+    const [x, y, z] = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]];
+    return [x, y, z].every((v) => Math.abs(length(v) - 1) < 1e-6) && dot(cross(x, y), z) > 0.999999;
+}
 
 // `part(fileName)`, where given, returns a part file from beside the
 // assembly (as in a zip) or null. A part's own file says which of its
@@ -67,6 +74,7 @@ export async function readSolidWorksAssembly(buffer, { part = null, status = () 
 
     const components = [{ name: null, bodies: [], sketches: [], hidden: [] }];
     let drawn = 0;
+    const exactly = partShapes();
     for (const reference of references) {
         if (reference.swSuppressed === 'YES') continue;
         const key = `${reference.swName}-${reference.swReferenceNumber}@`;
@@ -120,6 +128,9 @@ export async function readSolidWorksAssembly(buffer, { part = null, status = () 
         body.name = reference.swName;
         if (material) body.material = material;
         if (reference.swHidden === 'YES') body.hidden = true;
+        // (One that is mirrored or scaled keeps its mesh.)
+        const rigid = matrix.map((v, k) => (k % 4 === 3 ? v : v / 100));
+        if (partBuffer && isTurn(rigid)) exactly(body, file, async () => listSections(new Uint8Array(await part(file))), rigid);
         component.bodies.push(body);
         drawn++;
     }

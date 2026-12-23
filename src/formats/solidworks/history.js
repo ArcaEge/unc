@@ -1,9 +1,12 @@
 // The part's bodies as they were after each feature.
 
+import { giveExact } from '../../core/exact.js';
 import { room } from '../../core/kept.js';
+import { massOf, sameMass } from '../../core/mass.js';
 import { newestOnly, workerClient } from '../../core/worker-client.js';
+import { joinShapes, kernelShape } from '../../export/kernel-shape.js';
 import { ready } from '../../kernels/module.js';
-import { partitionTransmits, readHistory } from './parasolid.js';
+import { finishedShapes, partitionTransmits, readHistory } from './parasolid.js';
 import { section } from './sections.js';
 
 // SolidWorks keeps its modelling kernel's (Parasolid's) undo history in the
@@ -14,16 +17,18 @@ import { section } from './sections.js';
 // that changes bodies comes between. The states are read and meshed in a
 // worker (history-worker.js).
 export async function partHistory(sections, timeline, drawn) {
-    if (!timeline.length) return {};
-    const partition = await section(sections, 'Contents/Config-0-Partition');
+    const partition = await section(sections, PARTITION);
     if (!partition) return {};
     let opening = null;
     const open = () => (opening ||= openPartHistory(partition));
+    // The worker lets go of the history with the design.
+    const dispose = () => { opening?.then((history) => history?.close(), () => {}); };
+    giveExact(drawn, async () => finishedAs(await (await open())?.finished(), drawn));
+    if (!timeline.length) return { dispose };
     const colour = drawn.color || (drawn.colors ? Array.from(drawn.colors.subarray(0, 3)) : null);
     const order = new Map(timeline.map((step, k) => [step.name, k]));
     return {
-        // The worker lets go of the history with the design.
-        dispose: () => { opening?.then((history) => history?.close(), () => {}); },
+        dispose,
         rollbackLive: true,
         rollback: async (count) => {
             const history = await open();
@@ -37,12 +42,44 @@ export async function partHistory(sections, timeline, drawn) {
             return {
                 bodies: bodies.map((brep, k) => ({
                     component: 0,
-                    body: { ...brep, name: `Body${k + 1}`, color: colour, edges: null, fromBrep: true },
+                    body: giveExact({ ...brep, name: `Body${k + 1}`, color: colour, edges: null, fromBrep: true }, async () => {
+                        const shape = await history.shape(best, k);
+                        return shape && kernelShape(shape);
+                    }),
                 })),
                 replaces: (body) => body === drawn,
             };
         },
     };
+}
+
+const PARTITION = 'Contents/Config-0-Partition';
+
+// The finished bodies' shapes as the one body that a part is drawn as, where
+// `matrix` puts it (3 by 4 and row by row, centimetres to centimetres). Null
+// where they aren't what is drawn, as when it shows another configuration.
+function finishedAs(found, drawn, matrix = null) {
+    if (!found?.shapes.length) return null;
+    const move = (p) => [0, 4, 8].map((k) => matrix[k] * p[0] + matrix[k + 1] * p[1] + matrix[k + 2] * p[2] + matrix[k + 3]);
+    if (!sameMass(found.mass, massOf([drawn.triangles]), matrix ? move : undefined)) return null;
+    const columns = matrix && [0, 1, 2, 3].flatMap((k) => [matrix[k], matrix[4 + k], matrix[8 + k], k === 3 ? 1 : 0]);
+    return joinShapes(found.shapes.map((shape) => kernelShape(shape, columns)));
+}
+
+// The same for the parts of an assembly, from their own files: a function that
+// gives a body the shape in a part `file`, whose sections `open()` gives. Parts
+// used more than once are read once.
+export function partShapes() {
+    const read = new Map();
+    const finished = async (open) => {
+        const partition = await section(await open(), PARTITION);
+        const history = partition && await openPartHistory(partition);
+        try { return await history?.finished(); } finally { history?.close(); }
+    };
+    return (body, file, open, matrix) => giveExact(body, async () => {
+        if (!read.has(file)) read.set(file, finished(open));
+        return finishedAs(await read.get(file), body, matrix);
+    });
 }
 
 const client = workerClient(() => new Worker(new URL('./history-worker.js', import.meta.url), { type: 'module' }));
@@ -64,6 +101,8 @@ async function openPartHistory(partition) {
                     kept.worker('reader', memory);
                     return bodies;
                 }, kept.shelf()),
+                shape: async (index, body) => (await client.ask({ kind: 'shape', key, index, body })).shape,
+                finished: () => client.ask({ kind: 'finished', key }),
                 close: () => { client.tell({ kind: 'close', key }); kept.clear(); },
             };
         } catch {
@@ -77,6 +116,8 @@ async function openPartHistory(partition) {
     return {
         names: history.names,
         state: async (index) => history.state(index),
+        shape: async (index, body) => history.shape(index, body),
+        finished: async () => finishedShapes(history),
         close: history.close,
     };
 }

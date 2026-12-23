@@ -168,6 +168,49 @@ export function helixSurface(helix, rings) {
 const ROUND = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0]];
 const CORNER = Math.SQRT1_2;
 
+// A spline moved along a line, as far as `points` go and a little more.
+export function sweptSurface({ curve, along }, points) {
+    const way = unit(along);
+    const [first] = curve.points;
+    const own = curve.points.map((p) => dot(sub(p, first), way));
+    const heights = points.map((p) => dot(sub(p, first), way));
+    // (The curve itself may go up and down that way.)
+    const lo = Math.min(...heights) - Math.max(...own);
+    const hi = Math.max(...heights) - Math.min(...own);
+    if (!(hi > lo)) throw new Error('a swept surface with no height');
+    const room = (hi - lo) * 0.02;
+    return {
+        degrees: [curve.degree, 1],
+        knots: [curve.knots, [0, 0, 1, 1]],
+        points: curve.points.map((p) => [lo - room, hi + room].map((h) => [...add(p, scale(way, h)), p[3]])),
+    };
+}
+
+// A torus whose tube reaches its axis: the part of it that turning the tube's
+// outer side gives, or with a major radius below zero its inner side, from
+// where it meets the axis to where it does again.
+export function pinchedSurface({ centre, axis, major, minor, across }) {
+    const n = unit(axis);
+    const x = unit(across || cross(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const y = cross(n, x);
+    const tube = Math.abs(minor);
+    const end = Math.acos(Math.max(-1, Math.min(1, -major / tube)));
+    const arcs = Math.ceil(end / (Math.PI / 4));
+    const half = end / arcs;
+    // Out from the axis and along it, in arcs of a middle point and an end.
+    const outline = Array.from({ length: arcs * 2 + 1 }, (_, k) => {
+        const weight = k % 2 ? Math.cos(half) : 1;
+        const angle = half * k - end;
+        const out = major + (tube * Math.cos(angle)) / weight;
+        return [k % 2 ? out : Math.max(0, out), (tube * Math.sin(angle)) / weight, weight];
+    });
+    return {
+        degrees: [2, 2],
+        knots: [[0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4], [0, 0, 0, ...Array.from({ length: arcs - 1 }, (_, k) => [k + 1, k + 1]).flat(), arcs, arcs, arcs]],
+        points: ROUND.map(([a, b], k) => outline.map(([out, up, weight]) => [...add(centre, add(scale(n, up), scale(add(scale(x, a), scale(y, b)), out))), k % 2 ? CORNER * weight : weight])),
+    };
+}
+
 // A cylinder or a cone whose section is an ellipse, from a little below the
 // lowest of `points` to a little above the highest.
 export function ovalSurface({ centre, axis, major, sine, cosine, ratio }, points) {

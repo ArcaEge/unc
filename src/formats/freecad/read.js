@@ -12,8 +12,10 @@
 // FreeCAD works in millimetres and unc's designs are in centimetres, so every
 // coordinate is divided by ten on the way out.
 
+import { exactOf, giveExact } from '../../core/exact.js';
 import { listZip, unzipEntry } from '../../core/zip.js';
 import { bodyFrom } from '../../kernels/shared.js';
+import { readBrepShape } from './brep-shape.js';
 import { readBrepEdges } from './brep-text.js';
 import { readColourList, readMaterials, unpack } from './colours.js';
 import { FEATURES, Sheet, TITLE_OF, expressionsOf, generic, kindOfType, shapeString, sketchDimensions } from './features.js';
@@ -190,6 +192,11 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
         solids.push({ object, file, source: object, matrix: IDENTITY });
     }
 
+    // A body's exact shape, for exporting it: the file's, where `m` puts it.
+    // `after` puts it somewhere else again, for a link to it.
+    const exactly = (body, file, m) => (file.endsWith('.brp')
+        ? giveExact(body, async (after) => readBrepShape(utf8.decode(await read(file)), after ? multiply(after, m) : m)) : body);
+
     let hiddenBytes = 0;
     const meshed = [];
     const counted = new Set();
@@ -238,7 +245,8 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
             continue;
         }
         if (!meshes.length || !meshes.some((m) => m.index.length)) continue;
-        const body = bodyFrom(meshes, toCm(multiply(partMatrix(component.part), matrix)));
+        const place = toCm(multiply(partMatrix(component.part), matrix));
+        const body = exactly(bodyFrom(meshes, place), file, place);
         // A link shows its target's colours unless it overrides them.
         const override = views.get(object.name)?.get('OverrideMaterial');
         const colours = await coloursOf(source === object || (override && flag(override)) ? object : source);
@@ -302,7 +310,8 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
         const moved = transform ? placement : multiply(placement, invert(other.placementOf(targetName)));
         const m = multiply(partMatrix(component.part), moved).map((v, k) => (k % 4 === 3 ? v * MM : v));
         for (const body of drawn) {
-            component.bodies.push({
+            const own = exactOf(body);
+            const linked = {
                 ...body,
                 name: drawn.length === 1 ? object.label : `${object.label}: ${body.name}`,
                 hidden: false,
@@ -310,7 +319,8 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
                 triangles: applyAll(m, body.triangles.slice()),
                 normals: body.normals ? rotateAll(m, body.normals.slice()) : null,
                 edges: body.edges ? applyAll(m, body.edges.slice()) : body.edges,
-            });
+            };
+            component.bodies.push(own ? giveExact(linked, (after) => own(after ? multiply(after, m) : m)) : linked);
         }
     }
 
@@ -502,7 +512,8 @@ export async function readFreeCADFile(buffer, mesh, { status = () => {}, hiddenL
             try { meshes = await jobs[k]; } catch { continue; }
             if (!meshes.length || !meshes.some((m) => m.index.length)) continue;
             const component = componentFor(owner);
-            const body = bodyFrom(meshes, toCm(partMatrix(component.part)));
+            const place = toCm(partMatrix(component.part));
+            const body = exactly(bodyFrom(meshes, place), hasShape(objects.get(name)), place);
             // The owner's colour: a feature's faces don't match its body's.
             const colours = await coloursOf(objects.get(owner));
             if (colours.length) body.color = colours[0];

@@ -16,11 +16,13 @@ Not read: designs an assembly links to that aren't in the archive (listed in `re
 
 A zip of XML and exact shapes in OpenCascade's text form, meshed by OpenCascade. Features have their properties, rollback uses the shape each feature saved, and the Assembly workbench's joints are read. Links to other documents are followed when those are beside it.
 
+Shapes are exported to STEP with their own surfaces and curves.
+
 Not read: shapes saved in binary form, and hidden shapes too large to mesh in reasonable time.
 
 ## SolidWorks: `.SLDPRT`, `.SLDASM`, `.SLDDRW`
 
-Parts have the meshes SolidWorks draws with, a list of features with dimensions, and a Parasolid history (`crates/parasolid`) that rollback uses. Assemblies keep a copy of each part's mesh, with positions and mates. Drawings only have a saved picture.
+Parts have the meshes SolidWorks draws with, a list of features with dimensions, and a Parasolid history (`crates/parasolid`) that rollback uses, and that a STEP export takes its true surfaces and curves from. Assemblies keep a copy of each part's mesh, with positions and mates, and nothing more exact: a STEP export has true surfaces for the parts whose own files are beside the assembly. Drawings only have a saved picture.
 
 Not read: files from SolidWorks 2014 or older, and what a feature's dialog holds beyond names and dimensions. Appearance colours are approximate, since the files name an appearance without giving its colour.
 

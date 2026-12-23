@@ -947,24 +947,31 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
     // The outward normal: the surface's own, turned to agree with the cross
     // product of its parameter directions at a point of the face, times
     // `facing`.
-    let sample = outer[outer.len() / 2];
-    let h = 1e-4;
-    let at = surface.from_uv(sample);
-    let step = |axis: usize| -> V3 {
-        let mut ahead = sample;
-        ahead[axis] += h;
-        let d = sub3(surface.from_uv(ahead), at);
-        if length3(d) > 1e-12 {
-            return d;
-        }
-        let mut behind = sample;
-        behind[axis] -= h;
-        sub3(at, surface.from_uv(behind))
+    let agrees = |sample: V2| -> f64 {
+        let h = 1e-4;
+        let at = surface.from_uv(sample);
+        let step = |axis: usize| -> V3 {
+            let mut ahead = sample;
+            ahead[axis] += h;
+            let d = sub3(surface.from_uv(ahead), at);
+            if length3(d) > 1e-12 {
+                return d;
+            }
+            let mut behind = sample;
+            behind[axis] -= h;
+            sub3(at, surface.from_uv(behind))
+        };
+        let du = step(0);
+        let dv = step(1);
+        dot3(scale3(cross3(du, dv), facing), surface.normal(at))
     };
-    let du = step(0);
-    let dv = step(1);
-    let across = scale3(cross3(du, dv), facing);
-    let turn = if dot3(across, surface.normal(at)) < 0.0 { -1.0 } else { 1.0 };
+    let agree = match surface.shape {
+        // A blend doubles back on itself inside a tight bend, so one point
+        // could say the opposite of the rest.
+        Shape::Grid { .. } => (0..32).map(|k| sign(agrees(outer[(k * outer.len() / 32 + outer.len() / 2) % outer.len()]))).sum(),
+        _ => agrees(outer[outer.len() / 2]),
+    };
+    let turn = if agree < 0.0 { -1.0 } else { 1.0 };
     let normal_at = |p: V3| scale3(surface.normal(p), turn);
 
     let rings: Vec<&Vec<V2>> = std::iter::once(&outer).chain(holes.iter()).collect();

@@ -2,6 +2,7 @@
 // graph points into.
 
 import { findLabels, lookIdAt, utf16 } from './bytes.js';
+import { moveBody } from './copies.js';
 
 // Primitive types are Direct3D's topology numbers.
 const LINE_LIST = 2;
@@ -344,10 +345,10 @@ function inside(lines, box) {
 // keeps whichever position puts more of it beside the component's bodies.
 export function placeComponent(component, m) {
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    const sketches = component.sketches.filter((sketch) => sketch.lines);
     for (const body of component.bodies) {
-        place(body.triangles, m);
-        if (body.normals) rotate(body.normals, m);
-        if (body.edges) place(body.edges, m);
+        // (Where a copy's corners are only matters to a sketch.)
+        if (moveBody(body, m) && !sketches.length) continue;
         for (let k = 0; k < body.triangles.length; k += 3) {
             for (let a = 0; a < 3; a++) {
                 box[a] = Math.min(box[a], body.triangles[k + a]);
@@ -359,7 +360,6 @@ export function placeComponent(component, m) {
         place(plane.fill, m);
         if (plane.outline) place(plane.outline, m);
     }
-    const sketches = component.sketches.filter((sketch) => sketch.lines);
     if (!sketches.length) return;
     const placed = sketches.map((sketch) => place(sketch.lines.slice(), m));
     const before = sketches.reduce((total, sketch) => total + inside(sketch.lines, box), 0);

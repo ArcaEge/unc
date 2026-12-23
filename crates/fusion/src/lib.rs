@@ -533,8 +533,11 @@ impl Sab {
         let mut bodies = Vec::with_capacity(indices.len());
         for &index in &indices {
             let mut body = self.body_of(&view, index as f64, &mut jobs)?;
-            if let (Some(b), Some(f)) = (body.as_mut(), finished.as_ref()) {
-                b.finished = f.iter().position(|&x| x == index).map(|x| x as f64).unwrap_or(-1.0);
+            if let Some(b) = body.as_mut() {
+                b.finished = match finished.as_ref() {
+                    Some(f) => f.iter().position(|&x| x == index).map(|x| x as f64).unwrap_or(-1.0),
+                    None => self.key_of(index),
+                };
             }
             bodies.push(body);
         }
@@ -607,6 +610,13 @@ impl Sab {
 
     pub fn states(&self) -> Option<&[f64]> {
         self.history.as_ref().map(|h| &h.states[..])
+    }
+
+    /// The number that the design knows a body by: the first whole number in
+    /// its record, near the start. NaN when there is none.
+    fn key_of(&self, r: usize) -> f64 {
+        let st = &self.recs[r];
+        (0..st.len().min(6)).map(|k| &self.toks[st.at(k) as usize]).find(|t| t.tag == I).map_or(f64::NAN, |t| t.n)
     }
 
     fn is_body(&mut self, r: usize) -> bool {
@@ -1691,8 +1701,9 @@ pub struct Body {
     pub edge_starts: Vec<u32>,
     pub faces: usize,
     pub materials: Vec<Option<Vec<u8>>>,
-    /// Which of the finished model's bodies it is (-1 for none; NaN when
-    /// reading the design as saved).
+    /// Which of the finished model's bodies it is (-1 for none), or when
+    /// reading the design as saved, the number the design knows it by (NaN
+    /// for none).
     pub finished: f64,
 }
 

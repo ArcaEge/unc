@@ -1,6 +1,6 @@
 // The components of a design with more than one, and what each holds.
 
-import { findAscii, findUtf16, isTag, utf16 } from './bytes.js';
+import { findAscii, findUtf16, isTag, tagsIn, utf16 } from './bytes.js';
 import { readIdList } from './names.js';
 import { readString } from './scene.js';
 
@@ -26,25 +26,23 @@ export function readComponents(segment) {
     // Newer files number their record classes differently; there, the
     // component's class is the one whose records start with the ids the
     // list above gives.
-    let known = false;
-    for (let i = 0; i + 700 < segment.length && !known; i++) known = isTag(segment, i, '457') && components.has(view.getUint32(i + 7, true));
-    const componentTag = known ? '457' : (() => {
-        const counts = new Map();
-        for (let i = 0; i + 700 < segment.length; i++) {
-            if (!isTag(segment, i) || !components.has(view.getUint32(i + 7, true))) continue;
-            const digits = String.fromCharCode(segment[i + 4], segment[i + 5], segment[i + 6]);
-            const named = readString(view, i + 612);
-            const entry = counts.get(digits) || { ids: new Set(), named: 0 };
-            entry.ids.add(view.getUint32(i + 7, true));
-            if (named?.text) entry.named++;
-            counts.set(digits, entry);
-        }
-        let best = null;
-        for (const [digits, entry] of counts) {
-            if (!best || entry.ids.size > best[1].ids.size || (entry.ids.size === best[1].ids.size && entry.named > best[1].named)) best = [digits, entry];
-        }
-        return best ? best[0] : '457';
-    })();
+    // (A few other records happen to start with one of those ids, most often
+    // the root's, which is a small number.)
+    const counts = new Map();
+    for (const i of tagsIn(segment)) {
+        if (i + 700 >= segment.length || !components.has(view.getUint32(i + 7, true))) continue;
+        const digits = String.fromCharCode(segment[i + 4], segment[i + 5], segment[i + 6]);
+        const entry = counts.get(digits) || { ids: new Set(), named: 0 };
+        entry.ids.add(view.getUint32(i + 7, true));
+        if (readString(view, i + 612)?.text) entry.named++;
+        counts.set(digits, entry);
+    }
+    let best = null;
+    for (const [digits, entry] of counts) {
+        if (!best || entry.ids.size > best[1].ids.size || (entry.ids.size === best[1].ids.size && entry.named > best[1].named)) best = [digits, entry];
+    }
+    const known = Boolean(best) && counts.get('457')?.ids.size === best[1].ids.size;
+    const componentTag = known || !best ? '457' : best[0];
     for (let i = 0; i + 700 < segment.length; i++) {
         if (isTag(segment, i, componentTag)) {
             const component = components.get(view.getUint32(i + 7, true));
@@ -126,11 +124,26 @@ export function readComponents(segment) {
     return { components, occurrences, root: rootAt >= 12 ? view.getUint32(rootAt - 12, true) : null, rootComponent: order[0] };
 }
 
-// How far into a B-rep file's record its first body is, one every 16 bytes.
+// How far into a B-rep file's record its first body is, one every 16 bytes,
+// each after the number that the file knows it by. Newer files count them just
+// before the first of those.
 const BODIES = 44;
+const COUNTED = 21;
+function countedBodies(segment, view, start, end) {
+    const count = view.getUint32(start + COUNTED, true);
+    const first = start + COUNTED + 4;
+    if (!count || first + count * 16 > end) return null;
+    const pairs = [];
+    for (let k = first; k < first + count * 16; k += 16) {
+        if (view.getUint32(k + 4, true) || view.getUint32(k + 12, true) || !view.getUint32(k + 8, true)) return null;
+        pairs.push([view.getUint32(k, true), view.getUint32(k + 8, true)]);
+    }
+    return pairs;
+}
 
 // The B-rep files by the id of the record that names each, with the ids of the
-// bodies in it. A component's own record gives that id.
+// bodies in it, also by the numbers it knows them by (`keys`). A component's
+// own record gives that id.
 export function readShapes(segment) {
     const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
     const shapes = new Map();
@@ -143,9 +156,12 @@ export function readShapes(segment) {
         // The record starts before the name, further for more bodies.
         for (let start = at - 20; start > Math.max(0, at - 8192); start--) {
             if (!isTag(segment, start)) continue;
-            const bodies = [];
-            for (let k = start + BODIES; k + 4 < at - 12 && segment[k - 1] <= 1; k += 16) bodies.push(view.getUint32(k, true));
-            shapes.set(view.getUint32(start + 7, true), { name, bodies });
+            let pairs = countedBodies(segment, view, start, at);
+            if (!pairs) {
+                pairs = [];
+                for (let k = start + BODIES; k + 4 < at - 12 && segment[k - 1] <= 1; k += 16) pairs.push([view.getUint32(k - 8, true), view.getUint32(k, true)]);
+            }
+            shapes.set(view.getUint32(start + 7, true), { name, bodies: pairs.map(([, body]) => body), keys: new Map(pairs) });
             break;
         }
     }

@@ -208,6 +208,8 @@ export const isUnpainted = (body) => unpainted.has(body);
 export function paintBodies(components, appearances) {
     const colourOf = (id) => (id && appearances.colours.get(id)?.rgb) || null;
     const nameOf = (id) => (id && appearances.lookNames.get(appearances.looks.get(id))) || null;
+    // Copies of a body painted the same way share their colours.
+    const painted = new Map();
     for (const body of components.flatMap((component) => component.bodies)) {
         body.appearanceName = nameOf(body.appearance) || nameOf(body.material) || appearances.lookNames.get(appearances.materialLook) || null;
         const fallback = colourOf(body.appearance) || colourOf(body.material) || appearances.material;
@@ -216,12 +218,20 @@ export function paintBodies(components, appearances) {
         if (same) {
             body.color = perFace[0] || null;
         } else {
-            body.colors = new Float32Array(body.triangles.length);
-            perFace.forEach((rgb, k) => {
-                const from = body.faceStarts[k] * 9;
-                const to = k + 1 < perFace.length ? body.faceStarts[k + 1] * 9 : body.colors.length;
-                for (let v = from; v < to; v += 3) body.colors.set(rgb || [0.63, 0.63, 0.63], v);
-            });
+            // (Not a copy's own triangles, which would be made to be counted.)
+            const { of } = body.copy || { of: body };
+            const alike = perFace.map((rgb) => (rgb ? rgb.join() : '')).join(' ');
+            if (!painted.has(of)) painted.set(of, new Map());
+            const colors = painted.get(of).get(alike) || new Float32Array(of.triangles.length);
+            if (!painted.get(of).has(alike)) {
+                perFace.forEach((rgb, k) => {
+                    const from = body.faceStarts[k] * 9;
+                    const to = k + 1 < perFace.length ? body.faceStarts[k + 1] * 9 : colors.length;
+                    for (let v = from; v < to; v += 3) colors.set(rgb || [0.63, 0.63, 0.63], v);
+                });
+                painted.get(of).set(alike, colors);
+            }
+            body.colors = colors;
         }
         // See-through only where every face is. Even clear glass shows a little.
         const clear = Math.min(...body.faceAppearances.map((id) => appearances.colours.get(colourOf(id) ? id : body.appearance)?.clear || 0));

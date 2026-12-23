@@ -37,7 +37,8 @@ export function sabBodies(file, number) {
 }
 
 // sab_bodies' results: for each body 0 (none) or 1, which of the finished
-// model's bodies it is, its face count and its arrays' lengths, then each
+// model's bodies it is (or, for the design's, the number it knows the body
+// by), its face count and its arrays' lengths, then each
 // face's surface (a kind and eight numbers) and material (where its id
 // starts in the text, or -1). The arrays follow one another in `floats`
 // (triangles, normals, edges) and `wholes` (face starts, edge starts).
@@ -88,6 +89,7 @@ function bodiesFrom(e, state) {
             faceMaterials,
         };
         if (state) body.finished = finished;
+        else if (Number.isFinite(finished)) body.key = finished;
         bodies.push(body);
     }
     return bodies;

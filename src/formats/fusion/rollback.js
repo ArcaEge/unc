@@ -12,6 +12,8 @@ import { surfaceArea } from './names.js';
 // rollback shows them. Only a design whose bodies all sit in one component
 // rolls back its bodies; the others roll back their sketches only.
 export function withHistory(design) {
+    // Nothing could be drawn of it.
+    if (!design.components) return design;
     const crew = historyCrew();
     const history = rolling(design, crew);
     const exact = exactParts(design);
@@ -22,7 +24,8 @@ export function withHistory(design) {
     design.dispose = stop;
     // A design let go of without dispose() takes its workers with it.
     unused.register(stop, crew);
-    if (exact.length) design.loadHidden = hiddenLoader(design, exact, crew, () => { used = true; });
+    const hiding = exact.filter(({ read }) => !read.noneHidden);
+    if (hiding.length) design.loadHidden = hiddenLoader(design, hiding, crew, () => { used = true; });
     if (!history) return design;
     const rollback = inTurn(design, history.rollback);
     design.rollback = (count) => { used = true; return rollback(count); };
@@ -119,11 +122,13 @@ function hiddenLoader(design, exact, crew, using) {
     let loading = null;
     const load = async () => {
         const found = [];
-        const drawn = design.components.flatMap((component) => component.bodies.map((body) => ({ box: boxOf(body.triangles), area: surfaceArea(body.triangles) })));
+        const shown = design.components.flatMap((component) => component.bodies);
+        let drawn = null;
         // A body moved to another component can stay behind in its old one.
         const isDrawn = (body) => {
             const box = boxOf(body.triangles);
             const area = surfaceArea(body.triangles);
+            drawn ||= shown.map((one) => ({ box: boxOf(one.triangles), area: surfaceArea(one.triangles) }));
             return Boolean(box) && drawn.some((other) => other.box && Math.abs(other.area - area) < area * 0.02 && other.box.every((v, a) => Math.abs(v - box[a]) < 0.05));
         };
         const read = await Promise.all(exact.map((part) => part.read(crew).catch((error) => { if (error.stopped) throw error; return null; })));

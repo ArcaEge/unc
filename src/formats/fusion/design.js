@@ -3,13 +3,14 @@
 
 import { listZip, unzipEntry } from '../../core/zip.js';
 import { isUnpainted, paintBodies, readAppearances, readAssetNames } from './appearances.js';
-import { designEntries, entryEnding, findUtf16, tagsIn } from './bytes.js';
+import { designEntries, entryEnding, findUtf16 } from './bytes.js';
 import { nameComponentSketches, nameComponents, readComponents } from './components.js';
 import { describeFaces, drawHiddenBodies, readBreps } from './exact.js';
+import { copyBody } from './copies.js';
 import { exactEntry, lookOf, readHistoryOf } from './history.js';
 import { bodyRecords, nameBodies, nameSketches, readBodies, readBodyRecords, readRootName, readUpAxis } from './names.js';
 import { copyGroup, multiply, placeComponent, readScene } from './scene.js';
-import { drawExact, PLACE, readOccurrences, rigidAt } from './undrawn.js';
+import { drawExact, PLACE, readLinks, readOccurrences, rigidAt } from './undrawn.js';
 import { attachParameters, inOrder, readParameters, readTimeline } from './timeline.js';
 
 const utf8 = new TextDecoder();
@@ -27,6 +28,22 @@ function once(read, entries) {
 // The design segment. (One first made in an older Fusion is just "Design1".)
 const segmentIn = (entries) => entryEnding(entries, 'FusionDesignSegmentType1/BulkStream.dat') || entryEnding(entries, 'Design1/BulkStream.dat');
 
+// Does `jobs`, a few at once, in order. Gives a promise for each.
+const READ_AT_ONCE = 4;
+function inTurns(jobs, most) {
+    const settle = [];
+    const results = jobs.map(() => new Promise((resolve, reject) => settle.push({ resolve, reject })));
+    let next = 0;
+    const run = async () => {
+        while (next < jobs.length) {
+            const k = next++;
+            await jobs[k]().then(settle[k].resolve, settle[k].reject);
+        }
+    };
+    for (let k = 0; k < most; k++) run();
+    return results;
+}
+
 export async function readDesign(bytes) {
     const entries = designEntries(listZip(bytes));
     const world = entryEnding(entries, 'OGS/DefaultScene/world');
@@ -40,7 +57,8 @@ export async function readDesign(bytes) {
     let components = world && stream
         ? readScene(await unzipEntry(world), await unzipEntry(stream), packed ? await unzipEntry(packed) : null)
         : null;
-    const linkPlaces = components?.links || [];
+    let linkPlaces = components?.links || [];
+    const undrawn = !components;
     const bulk = segment ? await unzipEntry(segment) : null;
     // The colour of a face given its own appearance, by the material id its
     // B-rep tags it with; set once the appearances are read.
@@ -97,10 +115,15 @@ export async function readDesign(bytes) {
         if (histories.some(Boolean)) {
             componentHistories = once((crew) => Promise.all(components.map((component, k) => (histories[k]
                 ? readHistoryOf(crew, histories[k], component, { records: everyBody, own: false }, component.matrix, faceColour).catch((error) => { if (error.stopped) throw error; return null; }) : null))), histories);
+            // A hidden body is known by its record's area and centre, which an
+            // imported assembly's records can all be without.
+            componentHistories.noneHidden = !everyBody.some((record) => record.area > 0 && record.centre);
             componentSections = components.map((component) => component.component?.section ?? -1);
         }
     } else if (!components && bulk) {
-        components = await drawExact(bulk, entries, (id) => (id ? lookOf(bulk, id) : null)).catch(() => null);
+        const guids = (await readReferences(entries)).map(({ guid }) => guid);
+        components = await drawExact(bulk, entries, (id) => (id ? lookOf(bulk, id) : null), guids).catch(() => null);
+        linkPlaces = components?.links || [];
     } else if (components && bulk) {
         // Everything is the root component's here; a construction plane
         // drawn in a node of its own joins the rest.
@@ -179,6 +202,7 @@ export async function readDesign(bytes) {
     try { pictureBytes = picture ? await unzipEntry(picture) : null; } catch { /* a nicety too */ }
     return {
         components, linkPlaces, timeline, hiddenBodies, material, picture: pictureBytes, exactFaces, brepHistory, componentHistories, componentSections,
+        ...(undrawn ? { undrawn } : {}),
         rootName: bulk ? readRootName(bulk) : null,
         upAxis: bulk ? readUpAxis(bulk) : null,
     };
@@ -187,45 +211,42 @@ export async function readDesign(bytes) {
 // How many times a linked design with a history can be placed and still be read
 // again for each.
 const READ_AGAIN = 4;
+// How deep designs that link designs are followed, and how many are read in
+// all: a file could say that its designs each link all the others.
+const DEEPEST = 8;
+const MOST_READ = 2000;
 
-// Gives the occurrence whose record holds what is at a place in the design
-// segment, as { id, at }, or null. `ids` are some of the occurrences', which
-// say which class of record is theirs.
-const RECORD_LENGTH = 1000;
-function occurrenceRecords(bulk, view, ids) {
-    const classOf = (at) => String.fromCharCode(bulk[at + 4], bulk[at + 5], bulk[at + 6]);
-    const tags = tagsIn(bulk).filter((at) => at + 11 <= bulk.length);
-    const counts = new Map();
-    for (const at of tags) if (ids.has(view.getUint32(at + 7, true))) counts.set(classOf(at), (counts.get(classOf(at)) || 0) + 1);
-    const theirs = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const records = tags.filter((at) => classOf(at) === theirs);
-    return (place) => {
-        const at = records.findLast((record) => record <= place);
-        return at === undefined || place - at > RECORD_LENGTH ? null : { id: view.getUint32(at + 7, true), at };
-    };
-}
-
-// An .f3z's root design can be an assembly of the other designs in it,
-// each an external reference ("XREF"): its RedirectionsStream lists them,
-// each with a GUID that is in the record of every occurrence of it (undrawn.js
-// has the rest of that record), and the scene has the place of each occurrence.
-// One the scene doesn't have is where its record puts it. Where no record has
-// the GUID, it is just after (or, for some, just before) the reference's
-// placement, a row-major 4×4 of doubles. Each referenced design's components join the root's, moved
-// there, the referenced design's own root named as Fusion names it, with
-// its version. Returns the names of the designs placed.
-export async function placeReferences(design, rootBytes, entries, names) {
-    const placed = new Set();
-    if (!design.components) return placed;
-    const rootEntries = designEntries(listZip(rootBytes));
-    const redirections = entryEnding(rootEntries, 'RedirectionsStream.dat');
-    const segment = segmentIn(rootEntries);
-    if (!redirections || !segment) return placed;
+// The files a design places in itself (its external references, "XREF"), from
+// its RedirectionsStream: { file, guid, version } each. One with nothing
+// linked can have an empty object where the list goes.
+async function readReferences(entries) {
+    const redirections = entryEnding(entries, 'RedirectionsStream.dat');
+    if (!redirections) return [];
     let stream;
-    try { stream = JSON.parse(utf8.decode(await unzipEntry(redirections))); } catch { return placed; }
-    // One with nothing linked can have an empty object where the list goes.
+    try { stream = JSON.parse(utf8.decode(await unzipEntry(redirections))); } catch { return []; }
     const listOf = (value) => (Array.isArray(value) ? value : []);
     const versions = new Map(listOf(stream?.designs).map((d) => [d.targetFileName, d['file-version']]));
+    return listOf(stream?.references).flatMap((reference) => {
+        const guid = reference?.type === 'XREF' && listOf(reference.properties).map((p) => p.neutronRole?.value).find((value) => typeof value === 'string' && value);
+        return guid ? [{ file: reference.relativePath, guid, version: versions.get(reference.relativePath) }] : [];
+    });
+}
+
+// An .f3z's root design can be an assembly of the other designs in it, and
+// those of others still. Each has a GUID that the design segment of the one it
+// is in writes once for each time it is placed, in the record of the
+// occurrence. The scene has where that is, or where there is no scene,
+// drawExact does. Where neither knows the occurrence, the GUID is just after
+// (or, for some, just before) the reference's placement, a row-major 4×4 of
+// doubles. Each referenced design's components join the ones of the design it
+// is in, moved there, the referenced design's own root named as Fusion names
+// it, with its version. Returns the names of the designs placed.
+export async function placeReferences(design, bytes, entries, names, { placed = new Set(), inside = [], left = { reads: MOST_READ } } = {}) {
+    if (!design.components) return placed;
+    const own = designEntries(listZip(bytes));
+    const segment = segmentIn(own);
+    const references = (await readReferences(own)).filter(({ file }) => entries.has(file) && !inside.includes(file));
+    if (!references.length || !segment) return placed;
     const bulk = await unzipEntry(segment);
     const view = new DataView(bulk.buffer, bulk.byteOffset, bulk.byteLength);
     const matrixAt = (k) => {
@@ -236,61 +257,81 @@ export async function placeReferences(design, rootBytes, entries, names) {
         // As the scene's are: column by column.
         return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 1];
     };
-    const recordOf = occurrenceRecords(bulk, view, new Set(design.linkPlaces.map((place) => place.id)));
-    for (const reference of listOf(stream?.references)) {
-        if (reference.type !== 'XREF' || !entries.has(reference.relativePath)) continue;
-        const guid = listOf(reference.properties).map((p) => p.neutronRole?.value).find(Boolean);
-        if (!guid) continue;
-        const found = [];
-        for (let at = 0; (at = findUtf16(bulk, guid, at, bulk.length)) >= 0; at += guid.length * 2) found.push(at);
-        if (!found.length) continue;
-        const records = found.map((at) => ({ at, record: recordOf(at) })).filter(({ record }) => record);
-        const places = records.flatMap(({ at, record }) => design.linkPlaces.filter((place) => place.id === record.id).map((place) => ({ at, ...place })));
+    const links = readLinks(bulk, references.map(({ guid }) => guid));
+    const read = async (file, itsBytes) => {
+        if (left.reads-- <= 0) throw new Error('too many linked designs');
+        const linked = await readDesign(itsBytes);
+        if (inside.length < DEEPEST) await placeReferences(linked, itsBytes, entries, names, { placed, inside: [...inside, file], left });
+        return linked;
+    };
+    // Read a few at once, and put in in order.
+    const reading = inTurns(references.map(({ file, guid }) => async () => {
+        const places = [...links].filter(([, link]) => link.guid === guid)
+            .flatMap(([id, { at }]) => design.linkPlaces.filter((place) => place.id === id).map((place) => ({ ...place, at })));
         if (!places.length) {
-            const [{ at, record } = { at: found[0], record: null }] = records;
-            let matrix = record && rigidAt(view, record.at + PLACE);
-            for (let d = 0; d < 800 && !matrix && !record; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
+            const at = findUtf16(bulk, guid, 0, bulk.length);
+            // One the design no longer places has records left of it.
+            if (at < 0 || design.undrawn) return null;
+            // Where its record puts it, or without one, the nearest placement.
+            const link = [...links.values()].find((one) => one.guid === guid);
+            let matrix = link ? rigidAt(view, link.record + PLACE) || link.matrix : null;
+            for (let d = 0; d < 800 && !matrix && !link; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
             places.push({ at, matrix, parentInstance: null });
         }
-        let file;
-        let first;
         try {
-            file = await unzipEntry(entries.get(reference.relativePath));
-            first = await readDesign(file);
-        } catch { continue; }
-        if (!first.components?.length) continue;
-        // Placed again, one with a history of its own is read again, to roll
-        // back by itself. The rest are copied, and so is one placed many
-        // times (a screw, say), which has little to roll back.
-        const own = places.length <= READ_AGAIN && (first.timeline.length || first.brepHistory || first.componentHistories);
-        const copies = own ? null : places.map((_, k) => (k ? first.components.map(copyGroup) : null));
-        const name = names.get(reference.relativePath) || 'Design';
-        const version = versions.get(reference.relativePath);
-        const bare = first.components.map((component) => component.bodies.map(isUnpainted));
-        for (const [k, { at, id: occurrence, matrix, parentInstance, paint }] of places.entries()) {
-            const referenced = !k ? first : own ? await readDesign(file) : { ...first, copyOf: first, components: copies[k], timeline: [], exactFaces: null, brepHistory: null, componentHistories: null };
-            if (paint) {
-                referenced.components.forEach((component, c) => component.bodies.forEach((body, b) => {
+            const bytesOf = await unzipEntry(entries.get(file));
+            const first = await read(file, bytesOf);
+            if (!first.components?.length) return null;
+            // Placed again, one with a history of its own is read again, to roll
+            // back by itself. The rest are copied, and so is one placed many
+            // times (a screw, say), which has little to roll back.
+            const few = places.length <= READ_AGAIN;
+            const again = few && (first.brepHistory || first.componentHistories);
+            const designs = [first];
+            for (let k = 1; k < places.length; k++) {
+                designs.push(again ? await read(file, bytesOf) : {
+                    ...first, copyOf: first,
+                    components: first.components.map((component) => ({ ...copyGroup({ ...component, bodies: [] }), bodies: component.bodies.map((body) => copyBody(body)) })),
+                    timeline: few ? first.timeline : [], exactFaces: null, brepHistory: null, componentHistories: null,
+                });
+            }
+            // One put in with an appearance has it wherever it has none itself.
+            const bare = places.some(({ paint }) => paint) && first.components.map((component) => component.bodies.map(isUnpainted));
+            for (const [k, { paint }] of places.entries()) {
+                if (!paint) continue;
+                designs[k].components.forEach((component, c) => component.bodies.forEach((body, b) => {
                     if (bare[c]?.[b]) Object.assign(body, { color: paint.rgb, appearanceName: paint.name });
                 }));
             }
-            placeLink(design, referenced, { at, occurrence, matrix, parent: design.components.findIndex((component) => component.instance !== undefined && component.instance === parentInstance), name: version ? `${name} v${version}` : name });
-        }
-        placed.add(reference.relativePath);
+            return { places, designs };
+        } catch { return null; }
+    }), READ_AT_ONCE);
+    for (const [k, { file, version }] of references.entries()) {
+        const linked = await reading[k];
+        if (!linked) continue;
+        const name = names.get(file) || 'Design';
+        linked.places.forEach(({ at, id: occurrence, matrix, parent, parentInstance, off }, j) => placeLink(design, linked.designs[j], {
+            at, occurrence, matrix, off, name: version ? `${name} v${version}` : name,
+            parent: parent ?? design.components.findIndex((component) => component.instance !== undefined && component.instance === parentInstance),
+        }));
+        placed.add(file);
     }
     return placed;
 }
 
 // Adds a linked design's components to the design's, moved to where it is
 // placed, its root inside the component `parent` (by place in the list).
-function placeLink(design, referenced, { at, occurrence, matrix, parent, name }) {
+function placeLink(design, referenced, { at, occurrence, matrix, parent, name, off }) {
     const first = design.components.length;
     referenced.components.forEach((component, k) => {
         if (matrix) {
             placeComponent(component, matrix);
             component.matrix = component.matrix ? multiply(matrix, component.matrix) : matrix;
         }
-        if (!k) component.name = name;
+        if (!k) {
+            component.name = name;
+            if (off) component.off = true;
+        }
         // Its own components sit under its root.
         component.parent = k ? first + (component.parent ?? 0) : parent > 0 ? parent : null;
         component.reference = true;

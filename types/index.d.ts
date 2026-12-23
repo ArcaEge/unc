@@ -151,6 +151,12 @@ export interface Body {
     colors?: Float32Array;
     /** In a rollback, the finished body it becomes, where that is known. */
     of?: Body | null;
+    /**
+     * For a body that is the same as another but for where it is: which, and
+     * the 4x4 matrix, column by column, from there to here. Its own arrays are
+     * worked out each time they are read, so a viewer should draw the other's.
+     */
+    copy?: { of: Body; matrix: number[] };
     /** 0 to 1, for a body one can see through. */
     opacity?: number;
     hidden?: boolean;

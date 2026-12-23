@@ -94,6 +94,10 @@ test('a linked design goes where the occurrence whose record names it is', async
     assert.deepEqual([...names], ['part.f3d']);
     const [link] = assembly.components.filter((component) => component.reference);
     assert.deepEqual([link.name, link.bodies[0].triangles[0]], ['Part v2', 7]);
+    // One that links itself is put in once.
+    const loop = await readDesign(root);
+    await placeReferences(loop, root, listZip(zipOf({ 'part.f3d': root })), new Map());
+    assert.equal(loop.links.length, 1);
 });
 
 test("a B-rep file that doesn't say which bodies are in it goes by its twin", () => {

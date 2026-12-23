@@ -29,7 +29,7 @@ export function readIdList(segment, view, at) {
 
 // Each wanted body's number and surface area. A body's record is a class
 // tag (u32 3 and three digits) with its id, then, within a little way, its
-// string id ("0_" and the id), its area, and a GUID; the u32 16 bytes past
+// string id ("0_" or "1_" and the id), its area, and a GUID; the u32 16 bytes past
 // the GUID is the number Fusion names the body by ("Body3"). Fusion counts
 // per component and keeps a body's number when it moves to another one.
 export function readBodies(segment, ids) {
@@ -42,7 +42,7 @@ export function readBodies(segment, ids) {
         if (i + 40 >= segment.length) break;
         const length = segment[i];
         if (length < 3 || length > 20 || segment[i + 1] || segment[i + 2] || segment[i + 3]) continue;
-        if (segment[i + 4] !== 0x30 || segment[i + 5] || segment[i + 7]) continue;
+        if (segment[i + 4] < 0x30 || segment[i + 4] > 0x39 || segment[i + 5] || segment[i + 7]) continue;
         let id = 0;
         for (let k = 2; k < length; k++) {
             const digit = segment[i + 4 + k * 2] - 0x30;

@@ -61,6 +61,24 @@ function prismColour(view, from) {
     return (alpha === 0 || alpha === 1) && [r, g, b].every((v) => v >= 0 && v <= 1) ? [r, g, b] : null;
 }
 
+// Some of Fusion's library appearances take their colour from a picture, such as
+// a raw metal's or a leather's. The record then has white where the colour goes,
+// and after it the id of a record with the picture's name. The picture itself is
+// in Fusion's own library, not in the file, so these are what the ones known come
+// to, as Fusion draws them. The rest stay white.
+const PICTURES = new Map([['copper_raw_color.jpg', [0.69, 0.52, 0.48]]]);
+
+// The name of the picture a record's colour is from, or null.
+function pictureOf(view, text, from) {
+    const fields = fieldsAt(view, from);
+    const at = fields < 0 || view.getUint32(fields, true) ? NaN : fields + COLOUR.get(view.getUint32(fields + 4, true)) + 38;
+    if (!(at + 40 <= view.byteLength) || view.getUint32(at, true) !== 36) return null;
+    const id = text.slice(at + 4, at + 40);
+    if (!/^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/.test(id)) return null;
+    const bitmap = text.search(new RegExp(`UnifiedBitmapSchema[\\s\\S]{4}${id}`));
+    return bitmap < 0 ? null : /[\w-]+\.(?:jpe?g|png|tiff?)/i.exec(text.slice(bitmap, bitmap + 2000))?.[0] ?? null;
+}
+
 // The first thing like a colour, for a record laid out in none of the ways
 // known.
 function colourAfter(view, from) {
@@ -105,7 +123,7 @@ export function readAppearances(file, into) {
         const sure = prism || Boolean(generic && (generic.clear || !generic.alpha));
         const known = into.colours.get(match[2]);
         if (known && (!sure || (prism && known.prism))) continue;
-        const rgb = prism ? prismColour(view, end) || colourAfter(view, end) : generic?.rgb || colourAfter(view, end);
+        const rgb = prism ? PICTURES.get(pictureOf(view, text, end)) || prismColour(view, end) || colourAfter(view, end) : generic?.rgb || colourAfter(view, end);
         if (rgb) into.colours.set(match[2], sure && generic ? { rgb, clear: generic.clear, prism: true } : { rgb, prism });
     }
     // Which library appearance each record is: the record's string after

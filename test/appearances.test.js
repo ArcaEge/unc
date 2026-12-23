@@ -106,6 +106,18 @@ it('reads white glass, though its light filter is white too', () => {
 it('finds the colour of one that was converted many times', () => {
     assert.deepEqual(colourOf(prism(PAINT + '_Post2015'.repeat(200), [0.5, 0.125, 0.75])), [0.5, 0.125, 0.75]);
 });
+it('knows a colour that is only a picture in the library, and leaves the rest white', () => {
+    const LINK = 'CCCCCCCC-1111-4222-8333-444444444444';
+    const bitmap = (file) => new Uint8Array([...new TextEncoder().encode('UnifiedBitmapSchema'), ...ascii(LINK), ...ascii('schema'), 0, 0, 0, 0, ...ascii(file), ...new Array(40).fill(0)]);
+    const metal = new Uint8Array([
+        ...new TextEncoder().encode('PrismMetalSchema'), ...ascii(PAINT), ...ascii('Prism-1'), ...ascii('schema'),
+        0, 0, 0, 0, 1, 0, 0, 0, ...doubles(1, 1, 1, 1), 0, 1, 1, 1, 0, 0, ...ascii(LINK), ...new Array(80).fill(0),
+    ]);
+    const [red, green, blue] = colourOf(metal, bitmap('copper_raw_color.jpg'));
+    assert.ok(red > green && green > blue);
+    assert.deepEqual(colourOf(metal, bitmap('another_color.jpg')), [1, 1, 1]);
+    assert.deepEqual(colourOf(metal), [1, 1, 1]);
+});
 it('gives a body with no appearance the look of its own material', () => {
     const bodies = [{ ...body(null), material: PAINT }, { ...body(GLASS), material: PAINT }, body(null)];
     paintBodies([{ bodies }], { ...read(prism(PAINT, [0, 0, 0]), prism(GLASS, [1, 1, 1])), material: [0.5, 0.5, 0.5] });

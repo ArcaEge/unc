@@ -2,6 +2,8 @@
 
 import { roomAhead } from '../../core/background.js';
 import { historyCrew } from './crew.js';
+import { boxOf } from './history.js';
+import { surfaceArea } from './names.js';
 
 // A Fusion file keeps its modelling kernel's undo history with the B-rep,
 // and each timeline feature the state it ended on, so the shapes at any
@@ -20,7 +22,7 @@ export function withHistory(design) {
     let used = false;
     if (exact.length) design.loadHidden = hiddenLoader(design, exact, crew, () => { used = true; });
     if (!history) return design;
-    const { rollback } = history;
+    const rollback = inTurn(design, history.rollback);
     design.rollback = (count) => { used = true; return rollback(count); };
     design.rollbackLive = true;
     // Gets the first rollback ready, till `signal` says to leave it. What
@@ -36,6 +38,26 @@ export function withHistory(design) {
         });
     }
     return design;
+}
+
+// A rollback that leaves out the components that aren't in yet.
+function inTurn(design, rollback) {
+    const { components } = design;
+    const since = design.since || components.map(() => 0);
+    const home = new Map(components.flatMap((component, k) => component.bodies.map((body) => [body, k])));
+    return async (count) => {
+        const state = await rollback(count);
+        // One made out of bodies already there has steps from before it.
+        const later = (k) => since[k] > count && !state.begun?.has(k);
+        const none = !since.some((_, k) => later(k));
+        if (!state.bodies && none) return state;
+        const replaces = (body) => later(home.get(body)) || Boolean(state.bodies && state.replaces(body));
+        let bodies = (state.bodies || []).filter(({ component }) => !later(component));
+        // Bodies that are all hidden get shown, for something to see, which
+        // the finished ones around them already are.
+        if (bodies.every(({ body }) => body.hidden) && [...home.keys()].some((body) => !body.hidden && !replaces(body))) bodies = [];
+        return { bodies, replaces, note: state.note || null };
+    };
 }
 
 const unused = new FinalizationRegistry((crew) => crew.stop());
@@ -69,6 +91,13 @@ function hiddenLoader(design, exact, crew, using) {
     let loading = null;
     const load = async () => {
         const found = [];
+        const drawn = design.components.flatMap((component) => component.bodies.map((body) => ({ box: boxOf(body.triangles), area: surfaceArea(body.triangles) })));
+        // A body moved to another component can stay behind in its old one.
+        const isDrawn = (body) => {
+            const box = boxOf(body.triangles);
+            const area = surfaceArea(body.triangles);
+            return Boolean(box) && drawn.some((other) => other.box && Math.abs(other.area - area) < area * 0.02 && other.box.every((v, a) => Math.abs(v - box[a]) < 0.05));
+        };
         const read = await Promise.all(exact.map((part) => part.read(crew).catch((error) => { if (error.stopped) throw error; return null; })));
         read.forEach((histories, p) => {
             const { first, count } = exact[p];
@@ -79,6 +108,7 @@ function hiddenLoader(design, exact, crew, using) {
                 const component = design.components[k];
                 component.hidden = refused;
                 for (const body of bodies) {
+                    if (exact[p].count > 1 && isDrawn(body)) continue;
                     component.bodies.push(body);
                     found.push({ component: k, body });
                 }
@@ -161,11 +191,15 @@ function withComponentHistories(design, crew) {
     const open = () => design.componentHistories(crew);
     const sections = design.componentSections || [];
     let owners = null;
-    // Each component's state after `count` steps.
+    // Copies of a component change with it.
+    const same = design.components.map(({ component }, k) => (component ? design.components.findIndex((other) => other.component === component) : k));
+    // Each component's state after `count` steps: Infinity once its last is
+    // done, or where none is its (its body came with it), for it as finished.
     const numbersAt = (histories, count) => {
-        owners ||= ownersOf(design.timeline, histories.map((h) => h?.states), sections);
+        owners ||= ownersOf(design.timeline, histories.map((h, k) => (same[k] === k ? h?.states : null)), sections);
         return histories.map((states, k) => {
-            const own = states ? design.timeline.slice(0, count).filter((_, at) => owners[at] === k).map((step) => step.id) : [];
+            if (!states || owners.lastIndexOf(same[k]) < count) return Infinity;
+            const own = design.timeline.slice(0, count).filter((_, at) => owners[at] === same[k]).map((step) => step.id);
             // Before its first feature the component has no bodies yet.
             return own.length ? Math.max(...own) : -Infinity;
         });
@@ -191,6 +225,7 @@ function withComponentHistories(design, crew) {
                 const states = histories[k];
                 if (!states?.states.length) continue;
                 const number = numbers[k];
+                if (number === Infinity) continue;
                 if (number !== -Infinity && !states.states.includes(number)) {
                     kept = true;
                     continue;
@@ -202,6 +237,7 @@ function withComponentHistories(design, crew) {
                 bodies,
                 replaces: (body) => replaced.has(body),
                 note: kept ? 'Some bodies shown finished: their files skip this step.' : null,
+                begun: new Set(owners.slice(0, count)),
             };
         },
     };
@@ -209,8 +245,9 @@ function withComponentHistories(design, crew) {
 
 // An assembly of linked designs: each rolls back along its own steps, which
 // follow its insert step in the timeline, and before that step it isn't
-// there at all.
+// there at all. What the assembly has of its own rolls back along the rest.
 function withLinks(design, crew) {
+    const root = rolling({ ...design, links: null, components: design.components.slice(0, design.links[0].first), timeline: design.timeline.filter((step) => !step.linked) }, crew);
     const parts = design.links.map((link) => {
         const own = rolling({
             components: design.components.slice(link.first, link.first + link.count),
@@ -221,34 +258,47 @@ function withLinks(design, crew) {
         }, crew);
         return { link, own, components: new Set(design.components.slice(link.first, link.first + link.count)) };
     });
+    const named = new Set(design.timeline.map((step) => step.link));
     const rollback = async (count) => {
         const done = design.timeline.slice(0, count);
         const bodies = [];
         const replaced = new Set();
         const notes = [];
+        let begun = null;
+        if (root) {
+            const state = await root.rollback(done.filter((step) => !step.linked).length);
+            if (state.bodies) {
+                bodies.push(...state.bodies);
+                for (const component of design.components.slice(0, design.links[0].first)) for (const body of component.bodies) if (state.replaces(body)) replaced.add(body);
+            }
+            if (state.note) notes.push(state.note);
+            begun = state.begun;
+        }
         for (const [k, { link, own, components }] of parts.entries()) {
-            const inserted = done.some((step) => step.link === k && !step.linked);
+            // One no step inserts by name is there with the component it is.
+            const inserted = !named.has(k) || done.some((step) => step.link === k && !step.linked);
             const steps = done.filter((step) => step.link === k && step.linked).length;
             const mine = (body) => [...components].some((component) => component.bodies.includes(body));
             if (!inserted) {
                 for (const component of components) for (const body of component.bodies) replaced.add(body);
                 continue;
             }
-            if (steps >= (link.design.timeline || []).length || !own) continue;
+            if (!named.has(k) || steps >= (link.design.timeline || []).length || !own) continue;
             const state = await own.rollback(steps);
             if (!state.bodies) { if (state.note) notes.push(state.note); continue; }
             for (const { component, body } of state.bodies) bodies.push({ component: component + link.first, body });
             for (const component of components) for (const body of component.bodies) if (state.replaces(body) || mine(body)) replaced.add(body);
             if (state.note) notes.push(state.note);
         }
-        return { bodies, replaces: (body) => replaced.has(body), note: notes[0] || null };
+        return { bodies, replaces: (body) => replaced.has(body), note: notes[0] || null, begun };
     };
     return {
-        size: parts.reduce((sum, { own }) => sum + (own?.size || 0), 0),
+        size: parts.reduce((sum, { own }) => sum + (own?.size || 0), root?.size || 0),
         rollback,
         // Which of its own steps each is at isn't worked out: its last but
         // one is where most of the timeline finds it.
         open: async () => {
+            await root?.open().catch((error) => { if (error.stopped) throw error; });
             const each = await Promise.all(parts.map(({ own }) => own?.open().catch((error) => { if (error.stopped) throw error; return null; })));
             return () => each.forEach((meshAhead, k) => meshAhead?.(likely((parts[k].link.design.timeline || []).length).slice(0, 1)));
         },

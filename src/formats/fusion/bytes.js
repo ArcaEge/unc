@@ -36,11 +36,25 @@ export function findAscii(bytes, text, from = 0) {
     return -1;
 }
 
+const isDigit = (byte) => byte >= 0x30 && byte <= 0x39;
+
+// Where every class tag starts, in order. Looked for once in each segment.
+const tagged = new WeakMap();
+export function tagsIn(segment) {
+    let tags = tagged.get(segment);
+    if (!tags) {
+        tags = [];
+        for (let at = 0; at + 7 <= segment.length; at++) if (segment[at] === 3 && isTag(segment, at)) tags.push(at);
+        tagged.set(segment, tags);
+    }
+    return tags;
+}
+
 // True when a class tag (u32 3 and three ASCII digits) starts at `at`.
 // Any tag when `digits` is left out.
 export function isTag(segment, at, digits) {
     if (segment[at] !== 3 || segment[at + 1] || segment[at + 2] || segment[at + 3]) return false;
-    if (!digits) return [4, 5, 6].every((k) => segment[at + k] >= 0x30 && segment[at + k] <= 0x39);
+    if (!digits) return isDigit(segment[at + 4]) && isDigit(segment[at + 5]) && isDigit(segment[at + 6]);
     return segment[at + 4] === digits.charCodeAt(0) && segment[at + 5] === digits.charCodeAt(1) && segment[at + 6] === digits.charCodeAt(2);
 }
 
@@ -61,6 +75,15 @@ export function findUtf16(bytes, text, from, to) {
     return -1;
 }
 
+
+// A .f3d keeps the design in a folder of its own, "FusionAssetName[Active]".
+// What was made from it can be beside it in folders with the same files inside,
+// such as a simplified copy for a simulation, with other names and a timeline
+// of its own. So only the design's own files are looked through.
+export function designEntries(entries) {
+    const folder = [...entries.keys()].map((name) => name.split('/')).find(([first, ...rest]) => rest.length && first.endsWith('[Active]'))?.[0];
+    return folder ? new Map([...entries].filter(([name]) => !name.includes('/') || name.startsWith(`${folder}/`))) : entries;
+}
 
 export function entryEnding(entries, suffix) {
     for (const [name, entry] of entries) if (name.endsWith(suffix)) return entry;

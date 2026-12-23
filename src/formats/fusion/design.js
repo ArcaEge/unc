@@ -3,13 +3,14 @@
 
 import { listZip, unzipEntry } from '../../core/zip.js';
 import { paintBodies, readAppearances, readAssetNames } from './appearances.js';
-import { entryEnding, findUtf16 } from './bytes.js';
+import { designEntries, entryEnding, findUtf16 } from './bytes.js';
 import { nameComponentSketches, nameComponents, readComponents } from './components.js';
 import { describeFaces, drawHiddenBodies, readBreps } from './exact.js';
 import { exactEntry, lookOf, readHistoryOf } from './history.js';
 import { bodyRecords, nameBodies, nameSketches, readBodies, readBodyRecords, readRootName, readUpAxis } from './names.js';
-import { multiply, placeComponent, readScene } from './scene.js';
-import { attachParameters, readParameters, readTimeline } from './timeline.js';
+import { copyGroup, multiply, placeComponent, readScene } from './scene.js';
+import { drawExact, readOccurrences } from './undrawn.js';
+import { attachParameters, inOrder, readParameters, readTimeline } from './timeline.js';
 
 const utf8 = new TextDecoder();
 
@@ -24,11 +25,12 @@ function once(read, entries) {
 }
 
 export async function readDesign(bytes) {
-    const entries = listZip(bytes);
+    const entries = designEntries(listZip(bytes));
     const world = entryEnding(entries, 'OGS/DefaultScene/world');
     const stream = entryEnding(entries, 'OGS/DefaultScene/stream_mesh_000');
     const packed = entryEnding(entries, 'OGS/DefaultScene/Fusion_mesh_000');
-    const segment = entryEnding(entries, 'FusionDesignSegmentType1/BulkStream.dat');
+    // (An older Fusion's was just "Design1".)
+    const segment = entryEnding(entries, 'FusionDesignSegmentType1/BulkStream.dat') || entryEnding(entries, 'Design1/BulkStream.dat');
     let exactFaces = null;
     let brepHistory = null;
     let componentHistories = null;
@@ -36,6 +38,7 @@ export async function readDesign(bytes) {
     let components = world && stream
         ? readScene(await unzipEntry(world), await unzipEntry(stream), packed ? await unzipEntry(packed) : null)
         : null;
+    const linkPlaces = components?.links || [];
     const bulk = segment ? await unzipEntry(segment) : null;
     // The colour of a face given its own appearance, by the material id its
     // B-rep tags it with; set once the appearances are read.
@@ -47,8 +50,28 @@ export async function readDesign(bytes) {
     }));
     const design = components && bulk ? readComponents(bulk) : null;
     const features = bulk ? readTimeline(bulk, [...design?.components.values() ?? []].slice(1).map((component) => component.section)) : [];
-    const timeline = features.filter((feature) => !feature.copied);
-    if (bulk) attachParameters(timeline, readParameters(bulk));
+    const shown = features.filter((feature) => !feature.copied);
+    if (bulk) attachParameters(shown, readParameters(bulk));
+    const timeline = (bulk && inOrder(bulk, shown)) || shown;
+    // What each step puts in, by the occurrences it makes, for its name.
+    if (design && timeline.some((step) => step.makes && !step.name)) {
+        const occurrences = readOccurrences(bulk, design.components, design.rootComponent);
+        const view = new DataView(bulk.buffer, bulk.byteOffset, bulk.byteLength);
+        for (const step of timeline) {
+            if (step.name) continue;
+            // One that adds a copy says which occurrence it is.
+            for (let k = 20; step.record !== null && k < 800 && !step.occurrence; k++) {
+                const at = step.record + k;
+                if (at + 9 > bulk.length || bulk[at - 1] !== 1 || view.getUint32(at + 4, true)) continue;
+                if (occurrences.has(view.getUint32(at, true))) step.occurrence = view.getUint32(at, true);
+            }
+            const puts = step.occurrence ? [occurrences.get(step.occurrence)] : [...occurrences].filter(([id]) => id > step.makes[0] && id <= step.makes[1]).map(([, occurrence]) => occurrence);
+            step.puts = [...new Set(puts.map(({ component }) => design.components.get(component)))];
+            // A component's own id comes just before the step that makes it, too.
+            if (!puts.length) step.puts = [...design.components.values()].filter(({ id }) => id > step.makes[0] && id <= step.makes[1]);
+            if (!step.puts.length && step.inside) Object.assign(step, step.inside, { makes: step.makes });
+        }
+    }
     if (components && design && components.some((c) => c.instance !== null && c.instance !== design.root)) {
         // Each component names its own bodies; copies of one share them.
         components = nameComponents(components, design);
@@ -66,7 +89,7 @@ export async function readDesign(bytes) {
         // Newer files don't list whose each sketch is either, which matters
         // little where one component has them all.
         const sketched = components.filter((component) => component.sketches.length);
-        if (sketched.length === 1 && !sketched[0].component?.sketches) nameSketches(sketched, timeline);
+        if (sketched.length === 1 && !sketched[0].component?.sketches) nameSketches(sketched, shown);
         // Each component's own history, from the B-rep file its record names.
         const histories = components.map((component) => (component.component?.brep ? entryEnding(entries, component.component.brep) : null));
         if (histories.some(Boolean)) {
@@ -74,6 +97,8 @@ export async function readDesign(bytes) {
                 ? readHistoryOf(crew, histories[k], component, { records: everyBody, own: false }, component.matrix, faceColour).catch((error) => { if (error.stopped) throw error; return null; }) : null))), histories);
             componentSections = components.map((component) => component.component?.section ?? -1);
         }
+    } else if (!components && bulk) {
+        components = await drawExact(bulk, entries, (id) => (id ? lookOf(bulk, id) : null)).catch(() => null);
     } else if (components && bulk) {
         // Everything is the root component's here; a construction plane
         // drawn in a node of its own joins the rest.
@@ -107,7 +132,7 @@ export async function readDesign(bytes) {
                 return Boolean(breps);
             };
         }
-        nameSketches(components, timeline);
+        nameSketches(components, shown);
         const entry = exactEntry(entries);
         // A linked design's root sits where the design that links it puts it.
         if (entry) brepHistory = once((crew) => readHistoryOf(crew, entry, root, { records, own: true }, root.reference ? root.matrix : null, faceColour), [entry]);
@@ -146,23 +171,28 @@ export async function readDesign(bytes) {
     let pictureBytes = null;
     try { pictureBytes = picture ? await unzipEntry(picture) : null; } catch { /* a nicety too */ }
     return {
-        components, timeline, hiddenBodies, material, picture: pictureBytes, exactFaces, brepHistory, componentHistories, componentSections,
+        components, linkPlaces, timeline, hiddenBodies, material, picture: pictureBytes, exactFaces, brepHistory, componentHistories, componentSections,
         rootName: bulk ? readRootName(bulk) : null,
         upAxis: bulk ? readUpAxis(bulk) : null,
     };
 }
 
+// How many times a linked design with a history can be placed and still be read
+// again for each.
+const READ_AGAIN = 4;
+
 // An .f3z's root design can be an assembly of the other designs in it,
 // each an external reference ("XREF"): its RedirectionsStream lists them,
-// each with a GUID that the root's design segment writes just after (or,
-// for some, just before) the reference's placement, a row-major 4×4 of
-// doubles. Each referenced design's components join the root's, moved
+// each with a GUID that the root's design segment writes once for each time it
+// is placed, 34 bytes before the number of the occurrence, which the scene has
+// the place of. Where it doesn't, the GUID is just after (or, for some, just
+// before) the reference's placement, a row-major 4×4 of doubles. Each referenced design's components join the root's, moved
 // there, the referenced design's own root named as Fusion names it, with
 // its version. Returns the names of the designs placed.
 export async function placeReferences(design, rootBytes, entries, names) {
     const placed = new Set();
     if (!design.components) return placed;
-    const rootEntries = listZip(rootBytes);
+    const rootEntries = designEntries(listZip(rootBytes));
     const redirections = entryEnding(rootEntries, 'RedirectionsStream.dat');
     const segment = entryEnding(rootEntries, 'FusionDesignSegmentType1/BulkStream.dat');
     if (!redirections || !segment) return placed;
@@ -182,35 +212,65 @@ export async function placeReferences(design, rootBytes, entries, names) {
     for (const reference of stream.references || []) {
         if (reference.type !== 'XREF' || !entries.has(reference.relativePath)) continue;
         const guid = reference.properties?.map((p) => p.neutronRole?.value).find(Boolean);
-        const at = guid ? findUtf16(bulk, guid, 0, bulk.length) : -1;
-        if (at < 0) continue;
-        // The nearest placement to the GUID.
-        let matrix = null;
-        for (let d = 0; d < 800 && !matrix; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
-        let referenced;
-        try { referenced = await readDesign(await unzipEntry(entries.get(reference.relativePath))); } catch { continue; }
-        if (!referenced.components?.length) continue;
+        if (!guid) continue;
+        const found = [];
+        for (let at = 0; (at = findUtf16(bulk, guid, at, bulk.length)) >= 0; at += guid.length * 2) found.push(at);
+        if (!found.length) continue;
+        const places = found.flatMap((at) => {
+            const id = at + guid.length * 2 + 38 <= bulk.length ? view.getUint32(at + guid.length * 2 + 34, true) : null;
+            return design.linkPlaces.filter((place) => place.id === id).map((place) => ({ at, ...place }));
+        });
+        if (!places.length) {
+            // The nearest placement to the GUID.
+            const [at] = found;
+            let matrix = null;
+            for (let d = 0; d < 800 && !matrix; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
+            places.push({ at, matrix, parentInstance: null });
+        }
+        let file;
+        let first;
+        try {
+            file = await unzipEntry(entries.get(reference.relativePath));
+            first = await readDesign(file);
+        } catch { continue; }
+        if (!first.components?.length) continue;
+        // Placed again, one with a history of its own is read again, to roll
+        // back by itself. The rest are copied, and so is one placed many
+        // times (a screw, say), which has little to roll back.
+        const own = places.length <= READ_AGAIN && (first.timeline.length || first.brepHistory || first.componentHistories);
+        const copies = own ? null : places.map((_, k) => (k ? first.components.map(copyGroup) : null));
         const name = names.get(reference.relativePath) || 'Design';
         const version = versions.get(reference.relativePath);
-        const first = design.components.length;
-        referenced.components.forEach((component, k) => {
-            if (matrix) {
-                placeComponent(component, matrix);
-                component.matrix = component.matrix ? multiply(matrix, component.matrix) : matrix;
-            }
-            if (!k) component.name = version ? `${name} v${version}` : name;
-            // Its own components sit under its root.
-            component.parent = k ? first + (component.parent ?? 0) : null;
-            component.reference = true;
-        });
-        design.components.push(...referenced.components);
-        design.hiddenBodies.push(...(referenced.hiddenBodies || []));
+        for (const [k, { at, id: occurrence, matrix, parentInstance }] of places.entries()) {
+            const referenced = !k ? first : own ? await readDesign(file) : { ...first, components: copies[k], timeline: [], exactFaces: null, brepHistory: null, componentHistories: null };
+            placeLink(design, referenced, { at, occurrence, matrix, parent: design.components.findIndex((component) => component.instance !== undefined && component.instance === parentInstance), name: version ? `${name} v${version}` : name });
+        }
         placed.add(reference.relativePath);
-        // Where the root names it, so its insert step can be found; its
-        // components, and its own design for its timeline and history.
-        (design.links ||= []).push({ at, first, count: referenced.components.length, design: referenced });
     }
     return placed;
+}
+
+// Adds a linked design's components to the design's, moved to where it is
+// placed, its root inside the component `parent` (by place in the list).
+function placeLink(design, referenced, { at, occurrence, matrix, parent, name }) {
+    const first = design.components.length;
+    referenced.components.forEach((component, k) => {
+        if (matrix) {
+            placeComponent(component, matrix);
+            component.matrix = component.matrix ? multiply(matrix, component.matrix) : matrix;
+        }
+        if (!k) component.name = name;
+        // Its own components sit under its root.
+        component.parent = k ? first + (component.parent ?? 0) : parent > 0 ? parent : null;
+        component.reference = true;
+        // Its numbers are its own.
+        component.instance = undefined;
+    });
+    design.components.push(...referenced.components);
+    design.hiddenBodies.push(...(referenced.hiddenBodies || []));
+    // Where the root names it, so its insert step can be found; its
+    // components, and its own design for its timeline and history.
+    (design.links ||= []).push({ at, occurrence, first, count: referenced.components.length, design: referenced });
 }
 
 // A linked design's own timeline follows the step that inserts it, as
@@ -220,7 +280,7 @@ export async function placeReferences(design, rootBytes, entries, names) {
 export function linkTimelines(design) {
     const links = design.links || [];
     if (!links.length) return;
-    const inserts = design.timeline.filter((step) => /insert/i.test(step.name) && Number.isFinite(step.at));
+    const inserts = design.timeline.filter((step) => /insert/i.test(step.name || '') && Number.isFinite(step.at));
     const pairs = [];
     inserts.forEach((step) => links.forEach((link, k) => { if (link.at < step.at) pairs.push([step.at - link.at, step, k]); }));
     const taken = new Set();
@@ -236,4 +296,49 @@ export function linkTimelines(design) {
         for (const own of links[step.link].design.timeline || []) timeline.push({ ...own, link: step.link, linked: true });
     }
     design.timeline = timeline;
+}
+
+// Says which step put each component in: `since`, by component, is how many
+// steps in it is there (0 for what always is), never before what it sits in.
+// The steps with no name of their own are named after what they put in.
+export function placeInTimeline(design) {
+    const { components, timeline } = design;
+    if (!components || !timeline.some((step) => step.makes)) return;
+    const occurrences = components.map((component) => (component.instance === null || component.instance === undefined ? null : Number(String(component.instance).split('/').pop())));
+    for (const { first, occurrence } of design.links || []) occurrences[first] = occurrence ?? null;
+    const making = timeline.map((step, k) => ({ step, k })).filter(({ step }) => step.makes && !step.linked).sort((a, b) => a.step.makes[1] - b.step.makes[1]);
+    const seen = new Set();
+    const made = new Map();
+    design.since = components.map(() => 0);
+    components.forEach((component, k) => {
+        const from = component.parent ?? null;
+        const base = from !== null && from < k ? design.since[from] : 0;
+        const maker = occurrences[k] === null ? null : making.find(({ step }) => step.occurrence === occurrences[k]) || making.find(({ step }) => occurrences[k] > step.makes[0] && occurrences[k] <= step.makes[1]);
+        design.since[k] = Math.max(base, maker ? maker.k + 1 : 0);
+        if (maker) made.set(maker.step, [...made.get(maker.step) || [], component]);
+    });
+    for (const step of timeline) {
+        const own = made.get(step) || [];
+        // Mirroring components makes a step of each, which the file calls a
+        // DerivedInstance: the component it makes says more.
+        if (own.length && /^DerivedInstance\d*$/.test(step.name)) step.name = null;
+        const removed = /^Remove(Body|Instance)\d*$/.exec(step.name);
+        if (removed) step.title = removed[1] === 'Body' ? 'Remove Body' : 'Remove Component';
+        if (step.name && !(own.length && /^(screw|nut|bolt|washer)\d*$/i.test(step.name))) continue;
+        const all = [...new Set([...own.map((component) => component.component || component), ...step.puts || []])];
+        const fresh = !all.length || all.some((component) => !seen.has(component));
+        for (const component of all) seen.add(component);
+        if (!all.length) {
+            // "RemoveBody-Body15" is Remove Body, of Body15.
+            const [command, ...rest] = (step.command || '').split('-');
+            if (command) step.title = command.replace(/([a-z])([A-Z])/g, '$1 $2');
+            step.name = rest.join('-') || step.title || 'Unnamed step';
+            step.kind = 'other';
+            continue;
+        }
+        step.kind = 'component';
+        step.title = step.name ? 'Insert Fastener' : !fresh ? 'Component Copy' : 'New Component';
+        const names = [...new Set((own.length ? own : all).map((component) => component.name).filter(Boolean))];
+        step.name ||= names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0] || 'Component';
+    }
 }

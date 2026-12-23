@@ -11,28 +11,27 @@ import { nameOf, surfaceArea } from './names.js';
 export async function readBreps(entries) {
     const entry = [...entries.entries()].find(([name]) => /Breps\.BlobParts\/[^/]+\.smbh$/.test(name))?.[1];
     if (!entry || entry.size > 6 * 1048576) return null;
-    try {
-        const bytes = await unzipEntry(entry);
-        // In a worker where the browser has them, so the page doesn't
-        // stall while the faces are worked out (a second on a big design).
-        if (typeof Worker !== 'undefined') {
-            try {
-                return await new Promise((resolve, reject) => {
-                    const worker = new Worker(new URL('./brep-worker.js', import.meta.url), { type: 'module' });
-                    worker.onmessage = ({ data }) => { worker.terminate(); if (data.error) reject(new Error(data.error)); else resolve(data.bodies); };
-                    worker.onerror = (event) => { worker.terminate(); event.preventDefault?.(); reject(new Error('worker failed')); };
-                    const copy = bytes.slice();
-                    worker.postMessage(copy.buffer, [copy.buffer]);
-                });
-            } catch {
-                // A browser that can't start one reads them here.
-            }
+    try { return await meshBrep(await unzipEntry(entry)); } catch { return null; }
+}
+
+// The bodies in a B-rep file. In a worker where the browser has them, so the
+// page doesn't stall while the faces are worked out (a second on a big design).
+export async function meshBrep(bytes) {
+    if (typeof Worker !== 'undefined') {
+        try {
+            return await new Promise((resolve, reject) => {
+                const worker = new Worker(new URL('./brep-worker.js', import.meta.url), { type: 'module' });
+                worker.onmessage = ({ data }) => { worker.terminate(); if (data.error) reject(new Error(data.error)); else resolve(data.bodies); };
+                worker.onerror = (event) => { worker.terminate(); event.preventDefault?.(); reject(new Error('worker failed')); };
+                const copy = bytes.slice();
+                worker.postMessage(copy.buffer, [copy.buffer]);
+            });
+        } catch {
+            // A browser that can't start one reads them here.
         }
-        await ready();
-        return readBrepBodies(bytes);
-    } catch {
-        return null;
     }
+    await ready();
+    return readBrepBodies(bytes);
 }
 
 // Each drawn face's exact surface (a cylinder's radius and axis, a plane,

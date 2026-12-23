@@ -21,6 +21,12 @@ const CLOSERS = new Set(['Body', 'Sketch3D', 'Component']);
 // Content outside those worlds belongs to the root component.
 const WORLD = 'SingleNodeWorld';
 const INSTANCE = 'Instance';
+// A component placed more than once is written out once. The world of each
+// later placement has the first one's node id and then only this mark.
+const END = 'WorldSerializerEndMark';
+// Written before an occurrence's or a body's label when its light bulb was ever
+// switched: a mask of where it is shown, zero when hidden.
+const VISIBILITY = 'VisibilityAttribute';
 const MESH = 'OgsSimpleMesh';
 // A node's placement: a 4x4 float matrix, column by column, 5 bytes after
 // the label. The last one before a "Sketch3D" places that sketch's plane;
@@ -220,6 +226,41 @@ export function rotate(vectors, m) {
     return vectors;
 }
 
+const linksOf = (frame) => [...frame.links.map(({ id, matrix }) => ({ id, matrix, parentInstance: frame.instance ?? null })), ...frame.children.flatMap(linksOf)];
+
+// Which component worlds are written out once and placed again, by node id.
+function repeatedWorlds(world, view, labels) {
+    const repeated = new Set();
+    const own = new Map();
+    for (const { label, at, end } of labels) {
+        if (label !== WORLD) continue;
+        const node = nodeIdAfter(world, end, 120);
+        if (!node) continue;
+        const again = own.size > 0 && node.end + 4 < view.byteLength && readString(view, node.end, END) !== null;
+        if (again) repeated.add(node.id);
+        own.set(at, { id: node.id, again });
+    }
+    return { repeated, own };
+}
+
+const copyArray = (array) => array && array.slice();
+// Another of a component's content, to be put somewhere else.
+export function copyGroup(group) {
+    return {
+        ...group,
+        bodies: group.bodies.map((body) => ({ ...body, triangles: copyArray(body.triangles), normals: copyArray(body.normals), edges: copyArray(body.edges) })),
+        sketches: group.sketches.map((sketch) => ({ ...sketch, lines: copyArray(sketch.lines) })),
+        planes: group.planes.map((plane) => ({ ...plane, fill: copyArray(plane.fill), outline: copyArray(plane.outline) })),
+    };
+}
+function copyFrame(frame, parent = null) {
+    const copy = { ...frame, parent, links: frame.links.map((link) => ({ ...link })) };
+    copy.groups = frame.groups.map((group) => ({ ...copyGroup(group), frame: copy }));
+    copy.children = frame.children.map((child) => copyFrame(child, copy));
+    return copy;
+}
+const groupsIn = (frame) => [...frame.groups, ...frame.children.flatMap(groupsIn)];
+
 // How many of the points fall inside the box, grown a little.
 function inside(lines, box) {
     let count = 0;
@@ -317,11 +358,17 @@ export function readScene(world, stream, packed = null) {
     let placement = null;
     let placementId = null;
     const overrides = readOverrides(world, view);
+    const originals = new Map();
+    // Where the last visibility mask is that says hidden.
+    let hiddenAt = -Infinity;
+    let drawnAt = -Infinity;
     // The component worlds open around what is being read, innermost last.
     // A world's content is its component's; its "Component" label closes it
     // and the "Instance" after that places it, and everything in it, in the
     // world around it. The root component is the outermost.
-    const frames = [{ groups: [], children: [], parent: null }];
+    // `links` are the designs it links to, which are drawn in files of their
+    // own: only where each goes is here.
+    const frames = [{ groups: [], children: [], links: [], parent: null }];
     let closing = null;
     // The meshes of the construction plane being read, until its name says
     // whose they are.
@@ -368,7 +415,8 @@ export function readScene(world, stream, packed = null) {
         faces = []; faceNormals = []; edges = []; faceAppearances = []; curves = [];
     };
 
-    const labels = findLabels(world, new Set([...ROLES, ...CLOSERS, MESH, 'VertexFormat', APPEARANCE, TRANSFORM, WORLD, INSTANCE, PLANE_NAME, ...ORIGIN_NAMES]));
+    const labels = findLabels(world, new Set([...ROLES, ...CLOSERS, MESH, 'VertexFormat', APPEARANCE, TRANSFORM, VISIBILITY, WORLD, INSTANCE, PLANE_NAME, ...ORIGIN_NAMES]));
+    const { repeated, own } = repeatedWorlds(world, view, labels);
     // A "Component" label closes a world only where an "Instance" follows
     // it before the next world or component label; others name something
     // else.
@@ -399,40 +447,74 @@ export function readScene(world, stream, packed = null) {
             continue;
         }
         if (label === WORLD) {
+            const { id, again } = own.get(at) || {};
+            const original = again ? originals.get(id) : null;
+            if (again) {
+                // Only the "Instance" that places it follows.
+                if (!original) continue;
+                const parent = frames[frames.length - 1];
+                closing = Object.assign(copyFrame(original, parent), { again: true });
+                parent.children.push(closing);
+                components.push(...groupsIn(closing));
+                continue;
+            }
             close();
-            frames.push({ groups: [], children: [], parent: frames[frames.length - 1] });
+            frames.push({ groups: [], children: [], links: [], parent: frames[frames.length - 1], id });
             continue;
         }
+        if (label === VISIBILITY) {
+            if (end + 4 <= view.byteLength && view.getUint32(end, true) === 0) hiddenAt = end;
+        }
         if (label === INSTANCE) {
-            // The occurrence's id sits 10 bytes before its label, its
-            // transform in the attribute just before.
-            if (!closing) continue;
+            // The occurrence's id sits 13 bytes before its label, big-endian
+            // as the component's is, its transform in the attribute just before.
+            if (!closing) {
+                // (Its own visibility mask is always zero.)
+                const id = view.getUint32(at - 13, false);
+                const matrix = placement !== null && at - placement < 300
+                    ? (placementId && overrides.get(placementId)) || readPlacement(view, placement) : null;
+                if (matrix) frames[frames.length - 1].links.push({ id, matrix, moved: Boolean(placementId && overrides.get(placementId)) });
+                continue;
+            }
             const frame = closing;
             closing = null;
-            const near = placement !== null && at - placement < 200;
+            const near = placement !== null && at - placement < 300;
+            frame.off = near && hiddenAt > placement;
             const moved = near && placementId ? overrides.get(placementId) : null;
             const matrix = moved || (near ? readPlacement(view, placement) : null);
             // Moved, its place is already in the world: the components
             // around it don't move it again.
             frame.moved = Boolean(moved);
-            frame.instance = view.getUint32(at - 10, true);
+            frame.instance = view.getUint32(at - 13, false);
             // A component with nothing of its own drawn (only components
             // inside it) still has its place in the browser.
-            if (!frame.groups.length && frame.children.length) {
+            if (!frame.groups.length && (frame.children.length || frame.links.length)) {
                 const empty = { bodies: [], sketches: [], planes: [], instance: null, frame };
                 components.push(empty);
                 frame.groups.push(empty);
             }
             for (const group of frame.groups) {
                 group.instance = frame.instance;
+                group.off = frame.off;
                 group.componentId = frame.component;
                 group.offset = matrix ? [matrix[12], matrix[13], matrix[14]] : [0, 0, 0];
                 group.matrix = matrix;
                 if (matrix) placeComponent(group, matrix);
             }
+            // What is inside another of a component is another too.
+            const renumber = (f) => {
+                for (const child of f.children) {
+                    child.instance = `${f.instance}/${child.instance}`;
+                    for (const group of child.groups) group.instance = child.instance;
+                    renumber(child);
+                }
+            };
+            if (frame.again) renumber(frame);
             // The components inside it move with it.
             if (matrix) {
                 const inner = (f) => f.children.filter((child) => !child.moved).flatMap((child) => [...child.groups, ...inner(child)]);
+                const linked = (f) => [...f.links.filter((link) => !link.moved), ...f.children.filter((child) => !child.moved).flatMap(linked)];
+                for (const link of linked(frame)) link.matrix = multiply(matrix, link.matrix);
                 for (const group of inner(frame)) {
                     placeComponent(group, matrix);
                     group.matrix = group.matrix ? multiply(matrix, group.matrix) : matrix;
@@ -448,6 +530,7 @@ export function readScene(world, stream, packed = null) {
         }
         if (ROLES.has(label)) {
             role = label;
+            drawnAt = at;
             faceAppearance = label === 'Face' ? appearance : null;
             appearance = null;
             // A newer file's face or edge carries its mesh in its record.
@@ -468,10 +551,14 @@ export function readScene(world, stream, packed = null) {
                     triangles, normals: merge(faceNormals, 9), edges: merge(edges, 6), edgeStarts: starts(edges),
                     faceStarts: starts(faces.map((face) => ({ length: face.length * 2 }))).map((at) => at / 3),
                     faceAppearances, appearance, name: null,
+                    ...(hiddenAt > drawnAt ? { hidden: true } : {}),
                 });
             }
             faces = []; faceNormals = []; edges = []; faceAppearances = [];
             appearance = null;
+            // A mesh with no label of its own after it is no face, such as the
+            // disc that marks a joint origin.
+            role = null;
             continue;
         }
         if (label === 'Sketch3D') {
@@ -491,6 +578,7 @@ export function readScene(world, stream, packed = null) {
             if (frames.length > 1) {
                 closing = frames.pop();
                 closing.component = id;
+                if (repeated.has(closing.id)) originals.set(closing.id, copyFrame(closing));
                 frames[frames.length - 1].children.push(closing);
             } else {
                 frames[0].component = id;
@@ -502,6 +590,7 @@ export function readScene(world, stream, packed = null) {
         // glyphs and dimension text sit in unlabelled nodes and are skipped.
         const kind = role;
         role = null;
+        if (kind) drawnAt = at;
         // A sketch curve that bounds a profile is drawn as a ProfileEdge;
         // arcs and circles mostly come that way.
         const wanted = kind === 'Face' || kind === 'Edge' || kind === 'SketchCurve' || kind === 'ProfileEdge' || kind === WORK;
@@ -515,6 +604,7 @@ export function readScene(world, stream, packed = null) {
         group.parentInstance = group.frame?.parent?.instance ?? null;
         delete group.frame;
     }
+    components.links = linksOf(frames[0]);
     return components;
 }
 

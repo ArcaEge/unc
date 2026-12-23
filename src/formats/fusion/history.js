@@ -173,6 +173,9 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
         for (const [k, brep] of finals) {
             if (shown.get(k)) continue;
             const { name = `Body${k + 1}`, record } = names.get(k) || {};
+            // In a design of several components, one the design has no record
+            // of is only what its features were made with.
+            if (!record && !own) continue;
             // Only one that matches nothing the design knows can be so wrong
             // as to be many times the size of all the others.
             if (!record && most > 0 && across(brep.triangles) > most) {
@@ -336,7 +339,7 @@ function sameMesh(a, b) {
 }
 
 // The box round some triangles: [x0, y0, z0, x1, y1, z1].
-function boxOf(triangles) {
+export function boxOf(triangles) {
     if (!triangles?.length) return null;
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
     for (let k = 0; k < triangles.length; k += 3) {

@@ -1,6 +1,6 @@
 // The timeline and its parameters, from the design segment.
 
-import { utf16 } from './bytes.js';
+import { isTag, tagsIn, utf16 } from './bytes.js';
 
 // A feature record: i32 own id, its name, its number, a run of zeros, a 1,
 // then (11 bytes on) the id of the feature before it, the version of Fusion's
@@ -74,6 +74,110 @@ export function readTimeline(segment, sections = []) {
     if (placed.size !== chained.length) return features;
     let next = 0;
     return features.map((feature) => (feature.sketch ? feature : placed.get(next++)));
+}
+
+// The timeline as the design lists it: a record whose u32 at 32 counts the ids
+// of the steps' records, in order, which start at 36 with one every eleven
+// bytes. Of the lists laid out like that, it is the one most made of steps.
+const LISTED = 36;
+const EVERY = 11;
+// How far into its record a step's name can be.
+const NAMED = 4000;
+
+function readOrder(segment, view, owners) {
+    let best = null;
+    let most = 0;
+    for (const i of tagsIn(segment)) {
+        if (i + LISTED + EVERY > segment.length || segment[i + LISTED] !== 1) continue;
+        const count = view.getUint32(i + LISTED - 4, true);
+        if (!count || i + LISTED + EVERY * count > segment.length) continue;
+        const ids = [];
+        for (let k = i + LISTED; ids.length < count; k += EVERY) {
+            if (segment[k] !== 1 || view.getUint32(k + 5, true) || segment[k + 9] || segment[k + 10]) break;
+            ids.push(view.getUint32(k + 1, true));
+        }
+        if (ids.length !== count) continue;
+        const steps = ids.filter((id) => owners.has(id)).length;
+        if (steps * 2 < count || steps ** 2 / count <= most) continue;
+        best = ids;
+        most = steps ** 2 / count;
+    }
+    return best;
+}
+
+// Whether the record at `at` is a group of steps, which the timeline lists too,
+// before them: how many, some 30 bytes in, and their ids, one every eleven
+// bytes. (What is only part of another step isn't listed.)
+function isGroup(segment, view, at, listed) {
+    for (let from = at + 24; at !== undefined && from <= at + 34; from++) {
+        const count = view.getUint32(from, true);
+        if (!count || count > 5000 || from + 4 + EVERY * count > segment.length) continue;
+        const ids = [];
+        for (let k = from + 4; ids.length < count && segment[k] === 1 && !view.getUint32(k + 5, true); k += EVERY) ids.push(view.getUint32(k + 1, true));
+        if (ids.length === count && ids.some((id) => listed.has(id))) return true;
+    }
+    return false;
+}
+
+// The command a step with no name was made with, as the first words in its
+// record: "RemoveBody", then "RemoveBody-Body15" for what it was used on.
+function commandOf(segment, view, record) {
+    let command = null;
+    for (let k = record + 20; k + 8 < Math.min(segment.length, record + (command ? 700 : 400)); k++) {
+        const length = view.getUint32(k, true);
+        if (length < 4 || length > 60 || segment[k + 5]) continue;
+        const text = utf16.decode(segment.subarray(k + 4, k + 4 + length * 2));
+        if (!/^[\x20-\x7e]+$/.test(text)) continue;
+        if (command) return text.startsWith(`${command}-`) ? text : command;
+        if (/^[A-Z][A-Za-z]+$/.test(text)) command = text;
+        k += 3 + length * 2;
+    }
+    return command;
+}
+
+// The id of the record a feature is in: the last to start before it.
+function recordOf(segment, view, at) {
+    for (let k = at - 4; k >= Math.max(0, at - 6000); k--) if (isTag(segment, k)) return view.getUint32(k + 7, true);
+    return null;
+}
+
+// The features in the timeline's own order, or null where the design has no
+// list of it. A step the design gives no name is one that puts components in:
+// a new one, or copies. Features the list leaves out are parts of other steps
+// (the base feature in a paste), which Fusion doesn't show either.
+//
+// Ids are given out in turn, and a component's occurrence gets its own just
+// before the step that makes it: `makes` is whose ids a step's list goes from
+// and to.
+export function inOrder(segment, features) {
+    const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
+    const owners = new Map();
+    for (const feature of features) {
+        const id = recordOf(segment, view, feature.at);
+        if (id !== null && !owners.has(id)) owners.set(id, feature);
+    }
+    const ids = readOrder(segment, view, owners);
+    if (!ids) return null;
+    // Where the steps' records start.
+    const listed = new Set(ids);
+    const starts = new Map();
+    for (const i of tagsIn(segment)) {
+        if (i + 40 > segment.length) break;
+        const id = view.getUint32(i + 7, true);
+        if (listed.has(id) && !starts.has(id)) starts.set(id, i);
+    }
+    const inTurn = [...starts.values()].sort((a, b) => a - b);
+    const before = new Map();
+    [...ids].sort((a, b) => a - b).forEach((id, k, all) => before.set(id, all[k - 1] ?? 0));
+    // A name can come after something else in the step's record.
+    const used = new Set(ids.map((id) => owners.get(id)));
+    const inside = features.filter((feature) => !used.has(feature));
+    return ids.filter((id) => owners.has(id) || !isGroup(segment, view, starts.get(id), listed)).map((id) => {
+        const record = starts.get(id) ?? null;
+        const step = owners.get(id) || { record, command: record === null ? null : commandOf(segment, view, record), inside: record === null ? null : inside.find((feature) => feature.at > record && feature.at < Math.min(record + NAMED, inTurn.find((at) => at > record) ?? Infinity)) || null, id: -1, previous: -1, name: null, at: null, sketch: false, parameters: [], operation: null };
+        step.makes = [before.get(id), id];
+        return step;
+    });
 }
 
 const isVersion = (value) => value >= 0x80 && value < 0x200;

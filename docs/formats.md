@@ -4,9 +4,13 @@ Each has its own folder in `src/formats/`, and the comments there say how the fo
 
 ## Fusion: `.f3d`, `.f3z`
 
-A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved (the bigger ones when `loadHidden` asks), for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed.
+A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved (the bigger ones when `loadHidden` asks), for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed, as many times as they are.
 
-Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`).
+Only the folder marked `[Active]` is read. A design can hold others, such as the simplified copy a simulation study works on, with a timeline and names of its own. One saved by an older Fusion may have no drawn meshes, and is drawn from its exact shapes instead (`undrawn.js`).
+
+The timeline follows the list of steps the design keeps, in its order (`inOrder` in `timeline.js`). A name that isn't on that list is part of another step. Rolled back, a component is left out until the step that brings it in.
+
+Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`). Components are always drawn where they end up, so a move or a joint changes nothing when rolled back. A step the file gives no name is called what it does where that is known, and "Unnamed step" where it isn't.
 
 ## FreeCAD: `.FCStd`
 

@@ -20,7 +20,7 @@ const KINDS = [
     ['jointOrigin', /jointorigin/],
     ['joint', /joint|as-built|assemble|rigid/],
     ['motion', /motionlink|motion/],
-    ['move', /move|sposta|verschieb|d[ée]plac|mover|przesu/],
+    ['move', /(?<!re)move|sposta|verschieb|d[ée]plac|mover|przesu/],
     ['split', /split|divid|teil|scinder|divis|podzi/],
     ['mirror', /mirror|specchi|spiegel|sym[ée]tr|simetr|lustr/],
     ['pattern', /pattern|serie|muster|r[ée]seau|patr[oó]n|padr[aã]o|szyk/],

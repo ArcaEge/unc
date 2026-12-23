@@ -72,24 +72,39 @@ export function readComponents(segment) {
             occurrences.set(id, { component, offsets });
         }
     }
+    // A component's record gives the id of the one that names its B-rep file.
+    const shapes = readShapes(segment);
+    const starts = [...components.values()].map((component) => component.section).filter((from) => from >= 0).sort((a, b) => a - b);
+    const numbered = new Map();
+    for (const component of components.values()) {
+        if (component.section < 0) continue;
+        const end = Math.min(starts.find((from) => from > component.section) ?? segment.length, component.section + 6000) - 8;
+        for (let k = component.section + 100; k < end && !numbered.has(component); k++) {
+            const shape = segment[k - 1] === 1 && !view.getUint32(k + 4, true) && shapes.get(view.getUint32(k, true));
+            if (shape) numbered.set(component, shape.name);
+        }
+    }
+    if (numbered.size) for (const component of components.values()) component.brep = numbered.get(component);
     // A component whose record doesn't name its B-rep file (one brought in
     // from another design) has it named further on: the first such file
     // with history after its record that no other component has.
     const claimed = new Set([...components.values()].map((c) => c.brep).filter(Boolean));
-    for (const component of components.values()) {
-        if (component.brep || component.section < 0) continue;
-        for (let from = component.section; ;) {
-            const at = findUtf16(segment, 'BREP.', from, segment.length);
-            if (at < 0) break;
-            // Only a file with history is worth taking.
+    let named = null;
+    // (Looked for once, not for each component.)
+    const withHistory = () => {
+        named = [];
+        for (let from = 0, at; (at = findUtf16(segment, 'BREP.', from, segment.length)) >= 0; from = at + 10) {
             const name = utf16.decode(segment.subarray(at, at + 92)).match(/^BREP\.[0-9a-f-]{36}\.smbh/)?.[0];
-            if (name && !claimed.has(name)) {
-                component.brep = name;
-                claimed.add(name);
-                break;
-            }
-            from = at + 10;
+            if (name) named.push({ at, name });
         }
+        return named;
+    };
+    for (const component of components.values()) {
+        if (numbered.size || component.brep || component.section < 0) continue;
+        const next = (named || withHistory()).find(({ at, name }) => at >= component.section && !claimed.has(name));
+        if (!next) continue;
+        component.brep = next.name;
+        claimed.add(next.name);
     }
     for (const component of components.values()) {
         // Only the older numbering says which records list a component's
@@ -109,6 +124,31 @@ export function readComponents(segment) {
     }
     const rootAt = findAscii(segment, 'rootInstance');
     return { components, occurrences, root: rootAt >= 12 ? view.getUint32(rootAt - 12, true) : null, rootComponent: order[0] };
+}
+
+// How far into a B-rep file's record its first body is, one every 16 bytes.
+const BODIES = 44;
+
+// The B-rep files by the id of the record that names each, with the ids of the
+// bodies in it. A component's own record gives that id.
+export function readShapes(segment) {
+    const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
+    const shapes = new Map();
+    for (let from = 0; ;) {
+        const at = findUtf16(segment, 'BREP.', from, segment.length);
+        if (at < 0) return shapes;
+        from = at + 10;
+        const name = utf16.decode(segment.subarray(at, at + 92)).match(/^BREP\.[0-9a-f-]{36}\.smbh?/)?.[0];
+        if (!name) continue;
+        // The record starts before the name, further for more bodies.
+        for (let start = at - 20; start > Math.max(0, at - 8192); start--) {
+            if (!isTag(segment, start)) continue;
+            const bodies = [];
+            for (let k = start + BODIES; k + 4 < at - 12 && segment[k - 1] <= 1; k += 16) bodies.push(view.getUint32(k, true));
+            shapes.set(view.getUint32(start + 7, true), { name, bodies });
+            break;
+        }
+    }
 }
 
 // Regroups the drawn content by the design's components: the root first
@@ -137,7 +177,7 @@ export function nameComponents(drawn, design) {
         let entry = others.get(group.instance);
         if (!entry) {
             entry = { bodies: [], sketches: [], planes: [], name: component?.name || null, component, matrix: group.matrix || null,
-                instance: group.instance, parentInstance: group.parentInstance ?? null };
+                off: Boolean(group.off), instance: group.instance, parentInstance: group.parentInstance ?? null };
             others.set(group.instance, entry);
         }
         entry.bodies.push(...group.bodies);

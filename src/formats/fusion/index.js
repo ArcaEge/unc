@@ -15,7 +15,7 @@
 import { later } from '../../core/background.js';
 import { listZip, unzipEntry } from '../../core/zip.js';
 import { entryEnding } from './bytes.js';
-import { linkTimelines, placeReferences, readDesign } from './design.js';
+import { linkTimelines, placeInTimeline, placeReferences, readDesign } from './design.js';
 import { getReady, withHistory } from './rollback.js';
 
 const utf8 = new TextDecoder();
@@ -31,7 +31,11 @@ export async function readFusionFile(buffer) {
     const details = saved ? [['Exported', `${saved} (local time)`]] : [];
     const manifest = entries.get('Manifest.json');
     if (!manifest && !entryEnding(entries, 'Manifest.dat')) throw new Error('not a Fusion design');
-    if (!manifest) return { name: null, references: [], details, ...(await readDesign(bytes)) };
+    if (!manifest) {
+        const design = await readDesign(bytes);
+        placeInTimeline(design);
+        return { name: null, references: [], details, ...design };
+    }
 
     const root = JSON.parse(utf8.decode(await unzipEntry(manifest))).root;
     const names = new Map();
@@ -53,6 +57,7 @@ export async function readFusionFile(buffer) {
     // are drawn where it places them.
     const placedNames = await placeReferences(design, rootBytes, entries, names);
     linkTimelines(design);
+    placeInTimeline(design);
     return {
         name: names.get(rootName) || null,
         references: designs.filter((name) => name !== rootName && !placedNames.has(name)).map((name) => names.get(name) || name),

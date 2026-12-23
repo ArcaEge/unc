@@ -85,6 +85,8 @@ export interface Design {
     rollback?(count: number): Promise<Rollback>;
     /** Whether rollback is quick enough to follow a drag. */
     rollbackLive?: boolean;
+    /** Writes bodies to a file: the finished ones, or a rollback's. */
+    export(parts: ExportPart[], format: 'step' | '3mf' | 'stl', options?: ExportOptions): Promise<Exported>;
     /**
      * Works out the bodies that were hidden when the file was saved, and adds
      * them to their components with `hidden` set. With `ahead` it gives null
@@ -100,6 +102,21 @@ export interface Design {
     properties(bodies: Body[], mass?: (body: Body) => Mass): Properties;
     /** Stops what was kept running for it. */
     dispose?(): void;
+}
+/** A component's name and those of its bodies to write. */
+export interface ExportPart { name: string | null; bodies: Body[] }
+export interface ExportOptions {
+    /** What the file calls the design. Its own name, where not given. */
+    name?: string;
+    onProgress?(event: { done: number; total: number }): void;
+    signal?: AbortSignal;
+}
+export interface Exported {
+    blob: Blob;
+    /** Without a dot. */
+    extension: string;
+    /** In a STEP file, the bodies made of flat faces, since only their meshes are known. */
+    flat: Body[];
 }
 export interface Rollback {
     /** Null means as finished (`note` says why, if there is a reason). */
@@ -131,6 +148,8 @@ export interface Body {
     color?: Vector | number[];
     /** RGB for each corner. */
     colors?: Float32Array;
+    /** In a rollback, the finished body it becomes, where that is known. */
+    of?: Body | null;
     /** 0 to 1, for a body one can see through. */
     opacity?: number;
     hidden?: boolean;

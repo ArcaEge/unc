@@ -140,3 +140,13 @@ export function meshFaces(bytes) {
     e.faces_mesh();
     return new Uint8Array(e.memory.buffer, e.text(), e.text_len()).slice();
 }
+
+// One body's exact shape, the `k`-th of those sabBodies gives, as numbers
+// (crates/fusion/src/shape.rs says which; export/fusion-shape.js reads them),
+// or null.
+export function sabShape(file, number, k) {
+    const e = exportsOf();
+    const state = number !== null && number !== undefined;
+    if (!e.sab_shape(file, state ? 1 : 0, state ? number : 0, k)) return null;
+    return new Float64Array(e.memory.buffer, e.result(), e.result_len()).slice();
+}

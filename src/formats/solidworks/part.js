@@ -6,7 +6,8 @@ import { TO_CM, faceColours, meshOf, paint, readFaces } from './display.js';
 import { readFeatures } from './features.js';
 import { partHistory } from './history.js';
 import { fileDetails, materialOf, previewBytes } from './info.js';
-import { listSections, section, unescape } from './sections.js';
+import { unescape } from '../../core/names.js';
+import { listSections, section } from './sections.js';
 
 export async function readSolidWorksFile(buffer, options = {}) {
     const sections = listSections(new Uint8Array(buffer));

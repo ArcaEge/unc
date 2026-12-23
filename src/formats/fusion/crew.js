@@ -6,7 +6,7 @@ import { room } from '../../core/kept.js';
 import { newestOnly, workerClient } from '../../core/worker-client.js';
 import { unzipEntry } from '../../core/zip.js';
 import { ready } from '../../kernels/module.js';
-import { readBrepBodies, readBrepHistory } from './brep.js';
+import { readBrepBodies, readBrepHistory, readBrepShape } from './brep.js';
 
 const start = () => new Worker(new URL('./history-worker.js', import.meta.url), { type: 'module' });
 
@@ -64,6 +64,7 @@ export function historyCrew() {
                 return bodies;
             }, shelfOf(answer.states)),
             ahead: (numbers) => client.tell({ kind: 'ahead', key, numbers }),
+            shape: async (number, k) => (await client.ask({ kind: 'shape', key, number, k })).shape,
         };
     }
 
@@ -71,7 +72,8 @@ export function historyCrew() {
         // Whether work can be done ahead without holding the page up.
         apart: client.available,
         // The history in an archive's entry: its states, and a function giving
-        // one state's bodies, as a promise. Without a history there is one
+        // one state's bodies, as a promise, and another giving one body's exact
+        // shape (sabShape's numbers). Without a history there is one
         // state, null: the bodies as they are.
         async open(entry) {
             if (client.available) {
@@ -85,9 +87,9 @@ export function historyCrew() {
             const bytes = await unzipEntry(entry);
             await ready();
             const at = readBrepHistory(bytes, { keep: false });
-            if (at) return { states: at.states, state: newestOnly(async (number) => at(number), shelfOf(at.states)), ahead() {} };
+            if (at) return { states: at.states, state: newestOnly(async (number) => at(number), shelfOf(at.states)), ahead() {}, shape: async (number, k) => at.shape(number, k) };
             const bodies = readBrepBodies(bytes);
-            return { states: [null], state: async () => bodies, ahead() {} };
+            return { states: [null], state: async () => bodies, ahead() {}, shape: async (number, k) => readBrepShape(bytes, k) };
         },
         // Nothing more is to be meshed ahead.
         quiet: () => client.tell({ kind: 'quiet' }),

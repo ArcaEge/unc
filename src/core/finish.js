@@ -18,6 +18,8 @@ export function finish(design) {
     }
     design.kind = 'design';
     design.mechanism = (options) => createMechanism(design, options);
+    // Its writers are only fetched when something is exported.
+    design.export = async (...args) => (await import('../export/index.js')).exportBodies(design, ...args);
     design.properties = (bodies, mass) => properties(design, bodies, mass);
     return design;
 }

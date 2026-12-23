@@ -7,7 +7,7 @@
 // never see the file, only faces with all that it takes to mesh them.
 
 import { printOf } from '../../core/kept.js';
-import { finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
+import { finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabShape, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
 import { memorySize, ready } from '../../kernels/module.js';
 import { unzstd } from '../../kernels/zstd.js';
 
@@ -61,6 +61,10 @@ async function work() {
                 const transfer = bodies.flatMap((body) => (body ? [body.triangles, body.normals, body.faceStarts, body.edges, body.edgeStarts].map((array) => array.buffer) : []));
                 for (const body of bodies) if (body) body.print = printOf(body);
                 postMessage({ id, bodies, memory: memorySize() + helpers.reduce((sum, helper) => sum + helper.memory, 0) }, transfer);
+            }
+            if (ask.kind === 'shape') {
+                const shape = sabShape(fileOf(ask.key), ask.number, ask.k);
+                postMessage({ id, shape }, shape ? [shape.buffer] : []);
             }
             if (ask.kind === 'ahead') {
                 const { numbers } = ask;

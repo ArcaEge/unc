@@ -57,6 +57,17 @@ pub extern "C" fn sab_bodies(handle: usize, state: u32, number: f64) -> i32 {
     }
 }
 
+/// One body's exact shape, `k` of those sab_bodies gives, as numbers in
+/// `result` (crates/fusion/src/shape.rs says which): 1, or 0 where it has none
+/// or the file's records don't make sense.
+#[no_mangle]
+pub extern "C" fn sab_shape(handle: usize, state: u32, number: f64, k: usize) -> i32 {
+    unsafe {
+        RESULT = sab(handle).and_then(|sab| sab.shape(if state != 0 { Some(number) } else { None }, k).ok().flatten()).unwrap_or_default();
+        !RESULT.is_empty() as i32
+    }
+}
+
 /// Starts on the model at state `number`: about how much work its faces are
 /// to mesh, or -1 where the file's records don't make sense. The calls below
 /// mesh them a few at a time, here or in other workers, and sab_finish gives

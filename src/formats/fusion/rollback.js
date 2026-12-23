@@ -1,6 +1,7 @@
 // Rolling a design's bodies back along its timeline.
 
 import { roomAhead } from '../../core/background.js';
+import { exactFrom } from '../../core/exact.js';
 import { historyCrew } from './crew.js';
 import { boxOf } from './history.js';
 import { surfaceArea } from './names.js';
@@ -14,12 +15,13 @@ export function withHistory(design) {
     const crew = historyCrew();
     const history = rolling(design, crew);
     const exact = exactParts(design);
+    let used = false;
+    exactFrom(design, exactReader(design, exact, crew, () => { used = true; }));
     if (!history && !exact.length) return design;
     const stop = () => { crew.stop(); for (const { read } of exact) read.forget(); };
     design.dispose = stop;
     // A design let go of without dispose() takes its workers with it.
     unused.register(stop, crew);
-    let used = false;
     if (exact.length) design.loadHidden = hiddenLoader(design, exact, crew, () => { used = true; });
     if (!history) return design;
     const rollback = inTurn(design, history.rollback);
@@ -79,6 +81,32 @@ function exactParts(design) {
         const read = from.brepHistory || from.componentHistories;
         return read ? [{ first, count, read }] : [];
     });
+}
+
+// Gives a finished body's exact shape, or null.
+function exactReader(design, exact, crew, using) {
+    return async (body) => {
+        let at = design.components.findIndex((component) => component.bodies.includes(body));
+        if (at < 0) return null;
+        let one = body;
+        const { matrix, exact: own, bodies } = design.components[at];
+        // One drawn from its exact shape to begin with (undrawn.js).
+        if (own) return own(bodies.indexOf(body), matrix);
+        using();
+        // A copy of a linked design is read as the one it is of.
+        const link = (design.links || []).find(({ first, count }) => at >= first && at < first + count);
+        const original = link?.design.copyOf && design.links.find((other) => other.design === link.design.copyOf);
+        if (original) {
+            const k = design.components[at].bodies.indexOf(body);
+            at += original.first - link.first;
+            one = design.components[at].bodies[k];
+        }
+        const part = exact.find(({ first, count }) => at >= first && at < first + count);
+        if (!part) return null;
+        const histories = await part.read(crew);
+        const states = Array.isArray(histories) ? histories[at - part.first] : at === part.first ? histories : null;
+        return (original ? states?.exact(one, matrix) : states?.exact(one)) || null;
+    };
 }
 
 // Gives the bodies that were hidden when the file was saved, which it keeps no

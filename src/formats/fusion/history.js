@@ -1,5 +1,7 @@
 // The bodies as they were at each step of the timeline.
 
+import { giveExact } from '../../core/exact.js';
+import { fusionShape } from '../../export/fusion-shape.js';
 import { findUtf16 } from './bytes.js';
 import { centreOfMass, nameOf, surfaceArea } from './names.js';
 import { place, rotate } from './scene.js';
@@ -55,8 +57,13 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
     // The finished model's bodies, and which drawn one each is, or null: a
     // body the scene doesn't show was hidden when the file was saved.
     const finals = new Map();
-    (await at.state(at.states[at.states.length - 1])).forEach((brep, k) => {
-        if (brep?.triangles.length && !(brep.finished < 0)) finals.set(brep.finished ?? k, brep);
+    // Where each is in the last state's list.
+    const places = new Map();
+    const last = at.states[at.states.length - 1];
+    (await at.state(last)).forEach((brep, k) => {
+        if (!brep?.triangles.length || brep.finished < 0) return;
+        finals.set(brep.finished ?? k, brep);
+        places.set(brep.finished ?? k, k);
     });
     const shown = matchDrawn(finals, component.bodies, placed);
     const names = matchRecords(finals, shown, records, own);
@@ -130,14 +137,19 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
         }
         return any ? colors : null;
     };
-    const stateAt = async (number) => (await at.state(number)).flatMap((brep) => {
+    const exactly = async (number, k, matrix = m) => {
+        const numbers = await at.shape(number, k);
+        return numbers && fusionShape(numbers, matrix);
+    };
+    const stateAt = async (number) => (await at.state(number)).flatMap((brep, k) => drawnAt(brep).map((body) => giveExact(body, () => exactly(number, k))));
+    const drawnAt = (brep) => {
         if (!brep || !brep.triangles.length) return [];
         const finished = brep.finished >= 0 ? shown.get(brep.finished) : undefined;
         const name = finished?.name || names.get(brep.finished)?.name || 'Body';
         // A body just as it ends up is drawn from Fusion's own mesh of it.
         const final = finals.get(brep.finished);
         if (finished && final && sameMesh(final.triangles, brep.triangles)) {
-            return [{ ...finished, hidden: Boolean(finished.hidden), fromBrep: Boolean(finished.hidden) }];
+            return [{ ...finished, of: finished, hidden: Boolean(finished.hidden), fromBrep: Boolean(finished.hidden) }];
         }
         const body = placed(brep);
         // A body the finished model no longer shows takes, face by face,
@@ -148,6 +160,7 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
             name, triangles: body.triangles, normals: body.normals, faceStarts: brep.faceStarts,
             edges: body.edges, edgeStarts: brep.edgeStarts, faceSurfaces: brep.surfaces, fromBrep: true,
             // A finished body the scene doesn't draw was hidden.
+            of: finished || null,
             hidden: finished === null || Boolean(finished?.hidden),
             appearance: finished?.appearance ?? null, faceAppearances: Array.from(brep.faceStarts, () => null),
             // Painted as the body ends up: its faces may change, but Fusion
@@ -159,9 +172,15 @@ export async function readHistoryOf(crew, entry, component, { records, own }, m,
             opacity: look?.opacity,
             appearanceName: look?.appearanceName,
         }];
-    });
+    };
     stateAt.states = at.states.filter((number) => number !== null);
     stateAt.ahead = at.ahead;
+    // One of the finished model's bodies' exact shape, or null; placed by
+    // `matrix` where it is for a copy of it elsewhere.
+    stateAt.exact = async (body, matrix) => {
+        const [k] = [...shown].find(([, one]) => one === body) || [];
+        return k === undefined ? null : exactly(last, places.get(k), matrix);
+    };
     // The bodies that were hidden when the file was saved, made the first time
     // they are asked for, and the names of any that came out wrong. They start
     // switched off, as Fusion would show them.

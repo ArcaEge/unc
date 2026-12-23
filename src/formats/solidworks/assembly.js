@@ -6,7 +6,8 @@ import { faceColours, meshOf, paint, readFaces } from './display.js';
 import { readFeatures } from './features.js';
 import { fileDetails, materialOf, previewBytes } from './info.js';
 import { jointsOf, readMates } from './mates.js';
-import { attributes, find, listSections, section, strings, unescape } from './sections.js';
+import { unescape } from '../../core/names.js';
+import { attributes, find, listSections, section, strings } from './sections.js';
 
 // A component's place as SolidWorks writes it: a 4×4 matrix by rows, its
 // rotation in the first three rows and its offset in the last, in metres.

@@ -49,9 +49,6 @@ export async function section(sections, name) {
     return null;
 }
 
-// XML's escapes undone.
-export const unescape = (text) => text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-
 export const attributes = (text) => Object.fromEntries([...text.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, unescape(value)]));
 
 // Length-prefixed UTF-16 strings (ff fe ff, a length byte, the text), each

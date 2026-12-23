@@ -132,6 +132,18 @@ const { bodies, replaces, note } = await design.rollback(4);
 
 Steps shown before are kept so that they come back at once, and the ones furthest from where you are are let go of before the tab reaches about 3 GB.
 
+### Exporting
+
+```js
+const { blob, extension, flat } = await design.export([{ name: 'Lid', bodies }], 'step');
+```
+
+Writes bodies to a file, as `'step'`, `'3mf'` or `'stl'`, in millimetres. The first argument is a list of parts, each a component's name and the bodies of it to write: the finished ones, or those a rollback gave. It takes `name`, `onProgress({ done, total })` and `signal` as options.
+
+A STEP file has each part as a product, in an assembly where there are several, with names and colours. Bodies of a Fusion design are written with their true surfaces and curves, at any step. Where only a body's mesh is known, as for an STL and for now every other format, it is made of flat faces, one for each flat region: a box is six, but a cylinder is as many as it was drawn with. `flat` lists those bodies, so that you can say so.
+
+STL and 3MF are the meshes as drawn, with the hair gaps between faces closed. An STL is one mesh; a 3MF has an object for each body, with its name and colours.
+
 ### Moving an assembly
 
 `design.mechanism()` gives an assembly's moving parts, or `null` when it has no joints. Components fastened together are one *cluster*.

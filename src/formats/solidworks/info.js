@@ -1,6 +1,7 @@
 // What the file says about itself, and the picture saved with it.
 
-import { listSections, section, unescape } from './sections.js';
+import { unescape } from '../../core/names.js';
+import { listSections, section } from './sections.js';
 
 // The material the part's configuration names, or null where it has none
 // ("Material <not specified>").

@@ -1,6 +1,7 @@
 // The model in a 3MF: its objects, colours, plates and slicer details.
 
 import { design, meshBody } from '../../core/bodies.js';
+import { unescape } from '../../core/names.js';
 
 // A slicer project's objects grouped by the plate they print on, when there
 // is more than one plate; otherwise one list.
@@ -89,7 +90,7 @@ export async function readModel3mf(entries, unzip) {
         const objects = new Map();
         for (const [, head, body] of xml.matchAll(/<object\b([^>]*)>([\s\S]*?)<\/object>/g)) {
             const a = attrs(head);
-            const object = { id: a.id, name: a.name || '', pid: a.pid, pindex: a.pindex, mesh: null, components: [] };
+            const object = { id: a.id, name: unescape(a.name || ''), pid: a.pid, pindex: a.pindex, mesh: null, components: [] };
             const mesh = /<mesh>([\s\S]*?)<\/mesh>/.exec(body);
             if (mesh) {
                 const vertices = [];

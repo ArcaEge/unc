@@ -2,6 +2,8 @@
 // exact shapes.
 
 import { unzipEntry } from '../../core/zip.js';
+import { fusionShape } from '../../export/fusion-shape.js';
+import { readBrepShape } from './brep.js';
 import { entryEnding, tagsIn, utf16 } from './bytes.js';
 import { readComponents, readShapes } from './components.js';
 import { meshBrep } from './exact.js';
@@ -169,16 +171,29 @@ export async function drawExact(segment, entries, appearanceOf) {
             const [id, { entry, looks }] = next;
             try {
                 const bodies = await meshBrep(await unzipEntry(entry));
-                shapes.set(id, bodies.map((body, k) => body && { ...body, look: looks[k] || null }).filter((body) => body?.triangles.length));
+                shapes.set(id, bodies.map((body, k) => body && { ...body, k, look: looks[k] || null }).filter((body) => body?.triangles.length));
             } catch { /* the rest are still worth drawing */ }
         }
     }));
+    // The last file read is kept, as its other bodies are likely to be next.
+    let last = {};
+    const readShape = async (entry, k) => {
+        if (last.entry !== entry) last = { entry, bytes: unzipEntry(entry) };
+        return readBrepShape(await last.bytes, k);
+    };
     const list = [];
     const add = (id, matrix, look, parent, path) => {
         const component = components.get(id);
         const here = list.length;
         list.push({
             name: parent === null && id === rootComponent ? null : component.name, component, matrix, parent, sketches: [], planes: [],
+            // Its bodies' exact shapes, by their place in the list, put where
+            // `placed` says.
+            exact: async (at, placed) => {
+                const { k } = shapes.get(id)[at];
+                const numbers = await readShape(files.get(id).entry, k);
+                return numbers && fusionShape(numbers, placed);
+            },
             bodies: (shapes.get(id) || []).map((brep, k) => {
                 const triangles = matrix ? place(brep.triangles.slice(), matrix) : brep.triangles;
                 return {

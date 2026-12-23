@@ -21,6 +21,7 @@ use unc_geometry::faces::*;
 use unc_geometry::mesh::Helix;
 mod jobs;
 mod kept;
+mod shape;
 
 use unc_geometry::{jmax, jmin, truthy, V3};
 use std::collections::HashMap;
@@ -487,14 +488,10 @@ impl Sab {
         self.finish()
     }
 
-    /// Finds the bodies and their faces, all but the meshing: how many faces
-    /// are left to mesh. They are meshed by mesh_one(), or handed out by
-    /// lend() and brought back by take() or give_back(); then finish() puts
-    /// the bodies together. `spare` is for a state meshed ahead, in case it
-    /// is asked for: only its faces matter, as long as there is room for them.
-    pub fn walk(&mut self, number: Option<f64>, spare: bool) -> R<usize> {
-        self.walking = None;
-        let (indices, finished): (Vec<usize>, Option<Vec<usize>>) = match number {
+    /// Where the bodies are among the records: the design's as saved, or the
+    /// model's at state `number`, and then the finished ones too.
+    fn body_indices(&mut self, number: Option<f64>) -> R<(Vec<usize>, Option<Vec<usize>>)> {
+        Ok(match number {
             None => {
                 let end = (0..self.recs.len()).find(|&r| self.type_of(&Rec::Real(r, 0)).windows(7).any(|w| w == b"History")).unwrap_or(self.recs.len());
                 ((0..end).filter(|&r| self.is_body(r)).collect(), None)
@@ -519,7 +516,17 @@ impl Sab {
                 bodies.sort_by_key(|&k| ((k < start) as i32, k));
                 (bodies, Some(finished))
             }
-        };
+        })
+    }
+
+    /// Finds the bodies and their faces, all but the meshing: how many faces
+    /// are left to mesh. They are meshed by mesh_one(), or handed out by
+    /// lend() and brought back by take() or give_back(); then finish() puts
+    /// the bodies together. `spare` is for a state meshed ahead, in case it
+    /// is asked for: only its faces matter, as long as there is room for them.
+    pub fn walk(&mut self, number: Option<f64>, spare: bool) -> R<usize> {
+        self.walking = None;
+        let (indices, finished) = self.body_indices(number)?;
         let view = View { number };
         kept::turn();
         let mut jobs = Vec::new();
@@ -1069,8 +1076,9 @@ impl Sab {
 
     // ---------- faces ----------
 
-    /// edgePoints.
-    fn edge_points(&self, view: &View, edge: &Rec) -> R<Vec<V3>> {
+    /// Where an edge starts and ends, and the run of its curve between: None
+    /// without a curve, or on one that curve_of doesn't read.
+    fn edge_run(&self, view: &View, edge: &Rec) -> R<Option<EdgeRun>> {
         let ptrs = self.values(view, edge, P);
         let ds = self.values(view, edge, D);
         let start_param = ds.first().copied().unwrap_or(0.0);
@@ -1086,20 +1094,30 @@ impl Sab {
         };
         let start = position(ptrs.get(2).copied())?;
         let end = position(ptrs.get(3).copied())?;
-        let (Some(start), Some(end)) = (start, end) else { return Ok(Vec::new()) };
+        let (Some(start), Some(end)) = (start, end) else { return Ok(None) };
         let curve = match ptrs.get(5) {
             Some(&c) if c >= 0.0 => self.curve_of(&self.need(view, Some(c))?)?,
             _ => None,
         };
-        let Some(curve) = curve else { return Ok(vec![start, end]) };
+        let Some(curve) = curve else { return Ok(Some((start, end, None))) };
         let size = jmax(distance3(start, end), 1e-3);
         let mut from = start_param;
         let mut to = end_param;
-        let fits = |a: f64, b: f64| -> R<bool> {
-            Ok(distance3(curve.at(a)?, start) < size * 0.05 + 1e-4 && distance3(curve.at(b)?, end) < size * 0.05 + 1e-4)
+        // (Past its ends a spline stays where it stops, which can look like it.)
+        let within = |t: f64| match &curve {
+            Curve::Spline(s) => s.within(t),
+            _ => true,
         };
-        let straight = fits(from, to)?;
-        if !straight && fits(-start_param, -end_param)? {
+        let forwards = within(start_param) && within(end_param);
+        let backwards = within(-start_param) && within(-end_param);
+        let known = forwards || backwards;
+        let fits = |a: f64, b: f64| -> R<bool> {
+            Ok((!known || (within(a) && within(b))) && distance3(curve.at(a)?, start) < size * 0.05 + 1e-4 && distance3(curve.at(b)?, end) < size * 0.05 + 1e-4)
+        };
+        // One that runs against its curve has its place on it negated. (A whole
+        // or a half circle has the same ends either way round.)
+        let straight = fits(from, to)? && !(reversed && fits(-start_param, -end_param)?);
+        if !straight && ((backwards && !forwards) || fits(-start_param, -end_param)?) {
             from = -start_param;
             to = -end_param;
         } else if reversed && !straight && fits(end_param, start_param)? {
@@ -1109,6 +1127,13 @@ impl Sab {
         if from == to && distance3(start, end) < 1e-9 {
             to = from + TWO_PI;
         }
+        Ok(Some((start, end, Some((curve, from, to)))))
+    }
+
+    /// edgePoints.
+    fn edge_points(&self, view: &View, edge: &Rec) -> R<Vec<V3>> {
+        let Some((start, end, run)) = self.edge_run(view, edge)? else { return Ok(Vec::new()) };
+        let Some((curve, from, to)) = run else { return Ok(vec![start, end]) };
         let pieces = curve.pieces(from, to);
         let mut out = vec![start];
         let mut n = 1.0;
@@ -1504,6 +1529,9 @@ enum Rec {
     Real(usize, usize),
 }
 
+/// An edge's ends, and the run of its curve between them.
+type EdgeRun = (V3, V3, Option<(Curve, f64, f64)>);
+
 struct EdgeCache {
     index: HashMap<u64, usize>,
     list: Vec<Vec<V3>>,
@@ -1543,13 +1571,35 @@ impl Curve {
     fn at(&self, t: f64) -> R<V3> {
         match self {
             Curve::Ellipse { centre, major, minor } => Ok(unsafe { add3(*centre, add3(scale3(*major, cos(t)), scale3(*minor, sin(t)))) }),
-            Curve::Spline(s) => eval_spline(s, t),
+            Curve::Spline(s) => eval_spline(s, s.round(t)),
             Curve::Helix(h) => Ok(h.at(t)),
         }
     }
 }
 
 impl SplineCurve {
+    /// Where t is on a curve that closes, for one past its end.
+    fn round(&self, t: f64) -> f64 {
+        let degree = self.degree as usize;
+        if self.within(t) || self.knots.len() < 2 * degree + 2 {
+            return t;
+        }
+        let (Some(&first), Some(&last)) = (self.points.first(), self.points.last()) else { return t };
+        let (lo, hi) = (self.knots[degree], self.knots[self.knots.len() - degree - 1]);
+        if !(hi > lo) || distance3(first, last) > 1e-5 {
+            return t;
+        }
+        t - ((t - lo) / (hi - lo)).floor() * (hi - lo)
+    }
+
+    /// Whether the curve has a point of its own at t.
+    fn within(&self, t: f64) -> bool {
+        let degree = self.degree as usize;
+        let (Some(&lo), Some(&hi)) = (self.knots.get(degree), self.knots.len().checked_sub(degree + 1).and_then(|k| self.knots.get(k))) else { return false };
+        let slack = (hi - lo) * 1e-6;
+        t >= lo - slack && t <= hi + slack
+    }
+
     /// How far the curve turns between two parameters, by the angles its
     /// control points turn through: never less than the curve itself does.
     fn turning(&self, from: f64, to: f64) -> f64 {
@@ -1695,5 +1745,15 @@ mod tests {
         for varies in [None, Some("u"), Some("v"), Some("both")] {
             assert_eq!(square("nurbs", varies), plain);
         }
+    }
+
+    #[test]
+    fn a_run_past_the_end_of_a_closed_curve_goes_round_it() {
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+        let mut curve = SplineCurve { degree: 1.0, knots, points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]], weights: vec![1.0; 4] };
+        assert_eq!([-0.5, 0.0, 2.5, 3.0, 3.5].map(|t| curve.round(t)), [2.5, 0.0, 2.5, 3.0, 0.5]);
+        // An open one has nothing past its end.
+        curve.points[3] = [0.0, 1.0, 0.0];
+        assert_eq!(curve.round(3.5), 3.5);
     }
 }

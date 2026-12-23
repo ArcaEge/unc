@@ -244,7 +244,7 @@ export async function placeReferences(design, rootBytes, entries, names) {
         const name = names.get(reference.relativePath) || 'Design';
         const version = versions.get(reference.relativePath);
         for (const [k, { at, id: occurrence, matrix, parentInstance }] of places.entries()) {
-            const referenced = !k ? first : own ? await readDesign(file) : { ...first, components: copies[k], timeline: [], exactFaces: null, brepHistory: null, componentHistories: null };
+            const referenced = !k ? first : own ? await readDesign(file) : { ...first, copyOf: first, components: copies[k], timeline: [], exactFaces: null, brepHistory: null, componentHistories: null };
             placeLink(design, referenced, { at, occurrence, matrix, parent: design.components.findIndex((component) => component.instance !== undefined && component.instance === parentInstance), name: version ? `${name} v${version}` : name });
         }
         placed.add(reference.relativePath);

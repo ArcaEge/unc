@@ -1,6 +1,7 @@
 // The feature list and its dimensions.
 
-import { attributes as attributesOf, unescape } from './sections.js';
+import { unescape } from '../../core/names.js';
+import { attributes as attributesOf } from './sections.js';
 
 // What the feature tree holds that isn't modelling: folders, planes, lights.
 const NOT_FEATURES = new Set([

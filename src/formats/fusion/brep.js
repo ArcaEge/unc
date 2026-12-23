@@ -9,7 +9,7 @@
 // each body's lumps, shells, faces, loops and edges, meshed on the faces'
 // planes, cylinders and cones, spheres, tori and B-spline surfaces.
 
-import { closeSab, openSab, sabBodies, sabStates } from '../../kernels/fusion.js';
+import { closeSab, openSab, sabBodies, sabShape, sabStates } from '../../kernels/fusion.js';
 
 // Every body of the saved design, in Fusion's order (Body1 first), each as
 // the display bodies are: non-indexed triangles with normals, where each
@@ -25,6 +25,16 @@ export function readBrepBodies(bytes) {
     }
 }
 
+// The exact shape of the `k`-th of them, as numbers (sabShape).
+export function readBrepShape(bytes, k) {
+    const file = openSab(bytes);
+    try {
+        return sabShape(file, null, k);
+    } finally {
+        closeSab(file);
+    }
+}
+
 // Once a history is no longer held, the module forgets its file.
 const forgetFile = new FinalizationRegistry((file) => closeSab(file));
 
@@ -32,7 +42,7 @@ const forgetFile = new FinalizationRegistry((file) => closeSab(file));
 // kernel's own history in the file: a function of a state number that gives
 // that state's bodies (as readBrepBodies does, each also saying which of
 // the finished model's bodies it is, as `finished`), or null without a
-// history. Each state's bodies are kept unless `keep` is false, for a caller
+// history. `shape(number, k)` gives the exact shape of one. Each state's bodies are kept unless `keep` is false, for a caller
 // that keeps them itself.
 export function readBrepHistory(bytes, { keep = true } = {}) {
     const file = openSab(bytes);
@@ -48,6 +58,7 @@ export function readBrepHistory(bytes, { keep = true } = {}) {
         return cache.get(number);
     };
     at.states = states;
+    at.shape = (number, k) => sabShape(file, number, k);
     forgetFile.register(at, file);
     return at;
 }

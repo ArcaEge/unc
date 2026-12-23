@@ -79,6 +79,16 @@ FreeCAD, STEP, IGES and BREP files need OpenCascade (about 7.6 MB). It is fetche
 
 In Node there is no such worker, so pass a `mesher`: [test/occt.js](../test/occt.js) is one. With `workers`, how many parts of a file it meshes at once, big STEP files are divided for it too. That is quicker even with one, since OpenCascade is slow with files of many parts.
 
+### Remembering models
+
+```js
+createUnc({ remember: true })          // or { limit: 200 * 2 ** 20 }
+```
+
+What OpenCascade took more than a second or two to mesh is then kept on the device's disk, in IndexedDB, so the same STEP, IGES, BREP or FreeCAD shapes open again without it. It is looked for by the file's contents and unc's version, so neither a changed file nor a newer unc gets an old model, and it comes back exactly as it was. At most 500 MB is kept unless you give a `limit`: past that, what was used longest ago goes first, and one model may take up half. What an older version kept is deleted. Where the browser has no storage to give, as in a private window or on a page without HTTPS, files open as they would without this.
+
+It is off unless you ask, since it leaves people's models on their computer, where others who use the same browser could find them.
+
 ### In a page with no bundler
 
 unc is plain ES modules and works as it is, served from your own site (its workers have to be same-origin). It needs an import map:

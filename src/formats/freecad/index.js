@@ -10,11 +10,11 @@ const IDLE = 60000;
 export const freecad = {
     id: 'freecad',
     extensions: { '.fcstd': { label: 'FreeCAD', tier: 'native' } },
-    async open({ buffer }, { mesher, sibling, progress }) {
+    async open({ buffer }, { mesher, sibling, progress, remember }) {
         const worker = mesher();
         let design;
         try {
-            design = await readFreeCADFile(buffer, (bytes) => worker.mesh(bytes), { status: progress, sibling });
+            design = await readFreeCADFile(buffer, (bytes) => remember(bytes, 'brep', () => worker.mesh(bytes)), { status: progress, sibling });
         } finally {
             worker.stop();
         }

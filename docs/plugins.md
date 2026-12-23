@@ -29,6 +29,7 @@ A tier says what a file is next to others, which decides what a zip shows first:
 | `ctx.sibling(name)` | another file beside this one, as a buffer, or `null` |
 | `ctx.read(id, { buffer })` | read a file inside this one with another format |
 | `ctx.mesher()` | start OpenCascade: `mesh(bytes, 'brep' \| 'step' \| 'iges', options)`, then `stop()` |
+| `ctx.remember(bytes, what, make)` | what `make()` gives for these bytes, a mesher's answer, from the disk if the page [keeps them](using-unc.md#remembering-models) |
 
 Throw an `Error` whose message finishes "Couldn't preview this file: …" for anything a person should know. A `TypeError` or `RangeError` is taken as the file being damaged.
 

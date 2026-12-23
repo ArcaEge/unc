@@ -39,7 +39,13 @@ export interface Unc {
     /** Loads the WebAssembly module ahead of time. */
     ready(): Promise<void>;
 }
-export interface UncOptions { plugins?: Format[]; occtBase?: string; mesher?(): Mesher }
+export interface UncOptions {
+    plugins?: Format[];
+    occtBase?: string;
+    mesher?(): Mesher;
+    /** Keeps what was slow to mesh on the device's disk, for the next time. `limit` is in bytes, 500 MB unless given. */
+    remember?: boolean | { limit?: number };
+}
 export function createUnc(options?: UncOptions): Unc;
 export function ready(): Promise<void>;
 export const formats: Format[];
@@ -283,6 +289,8 @@ export interface Context {
     sibling(name: string): Promise<ArrayBuffer | null>;
     read(formatId: string, source: { buffer: ArrayBuffer; name?: string; extension?: string }): Promise<any>;
     mesher(): Mesher;
+    /** What `make` gives for these bytes: a mesher's answer, from the disk where the page keeps them. */
+    remember(bytes: Uint8Array, what: string, make: () => Promise<any>): Promise<any>;
 }
 export interface Format {
     id: string;

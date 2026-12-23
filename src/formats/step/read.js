@@ -44,18 +44,20 @@ function teller(progress, name) {
 }
 
 // IGES and plain BREP files go the same way, with `format` 'iges' or 'brep'.
-export async function readStepFile(buffer, mesher, format = 'step', { name = '', progress = () => {}, signal } = {}) {
+// `start` gives the mesher.
+export async function readStepFile(buffer, start, format = 'step', { name = '', progress = () => {}, signal, remember = (bytes, what, make) => make() } = {}) {
     const bytes = new Uint8Array(buffer);
     const tell = teller(progress, name || '');
     try {
-        let all = null;
-        if (format === 'step' && mesher.workers && bytes.length >= SMALL) {
-            all = await meshInPieces(bytes, mesher, { signal, told: tell.at, deflectionOf: (size) => size * FINENESS });
-        }
-        if (!all) {
+        const all = await remember(bytes, format, async () => {
+            const mesher = start();
+            if (format === 'step' && mesher.workers && bytes.length >= SMALL) {
+                const meshes = await meshInPieces(bytes, mesher, { signal, told: tell.at, deflectionOf: (size) => size * FINENESS });
+                if (meshes) return meshes;
+            }
             tell.at(0, 0, 1, 0.95, bytes.length * PACE);
-            all = await mesher.mesh(bytes, format);
-        }
+            return mesher.mesh(bytes, format);
+        });
         tell.rest();
         signal?.throwIfAborted();
         return await designOf(all, buffer, format, tell, signal);

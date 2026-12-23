@@ -25,7 +25,7 @@ npm run snapshot -- ~/samples             # after: lists what changed
 
 The package is [`@arcaege/unc`](https://www.npmjs.com/package/@arcaege/unc) on npm.
 
-1. Set the new version in `package.json` and in `Cargo.toml` (under `[workspace.package]`), then run `npm install` and `npm run build` so both lock files follow. `npm run check` fails if they disagree.
+1. Set the new version in `package.json`, `src/version.js` and `Cargo.toml` (under `[workspace.package]`), then run `npm install` and `npm run build` so both lock files follow. `npm run check` fails if they disagree.
 2. Commit that to `main`.
 3. Push a tag, `v` and the version: `git tag v0.2.0 && git push origin v0.2.0`.
 

@@ -12,6 +12,7 @@ import { download, readLocal, sizeOf } from './core/download.js';
 import { readable } from './core/errors.js';
 import { finish } from './core/finish.js';
 import { extensionOf, fileNameOf } from './core/names.js';
+import { savedModels } from './core/saved.js';
 import { dxf } from './formats/dxf/index.js';
 import { freecad } from './formats/freecad/index.js';
 import { fusion } from './formats/fusion/index.js';
@@ -39,8 +40,10 @@ const OCCT = 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/';
 // `plugins` adds kinds of file, or replaces unc's own (the last to name an
 // extension reads it). `occtBase` is the folder occt-import-js is served
 // from, for FreeCAD, STEP, IGES and BREP files; `mesher` replaces it with
-// another way to mesh those.
-export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMesher(occtBase) } = {}) {
+// another way to mesh those. `remember` keeps what was slow to mesh on the
+// device's disk for the next time: true, or { limit }, in bytes.
+export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMesher(occtBase), remember = false } = {}) {
+    const saved = remember && savedModels(remember === true ? {} : remember);
     const byId = new Map();
     const byExtension = new Map();
     for (const format of [...formats, ...plugins]) {
@@ -59,6 +62,9 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
             sibling: sibling || (async () => null),
             // Reads a file inside this one with another format, by its id.
             read: (id, source) => byId.get(id).open({ extension: Object.keys(byId.get(id).extensions || {})[0], ...source }, context({ signal, sibling })),
+            // What `make` gives for these bytes (meshes, as a mesher gives
+            // them), from an earlier time if that was kept.
+            remember: (bytes, what, make) => (saved ? saved(bytes, `${what} ${occtBase}`, make) : make()),
             // Starts OpenCascade: { mesh(bytes, kind), stop() }. It stops by
             // itself when the opening is called off.
             mesher() {

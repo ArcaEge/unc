@@ -64,7 +64,8 @@ export interface Design {
     components: Component[] | null;
     /** Null where loadTimeline() fetches it. */
     timeline: Step[] | null;
-    upAxis: 'x' | 'y' | 'z';
+    /** Which way is up in its coordinates. Null when a Fusion design doesn't say. */
+    upAxis: 'x' | 'y' | 'z' | '-x' | '-y' | '-z' | null;
     /** The unit its measurements are shown in. */
     unit: string;
     /** Bodies the file names that have no shape here (yet: see loadHidden). */

@@ -106,7 +106,8 @@ Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/c
 - `color` is one colour for the body; `colors`, where there is one, a colour for every corner. `opacity` is there for a body one can see through, such as glass.
 - A sketch's `lines` are segments, with `lineStarts` as for edges.
 - `timeline`: the steps, each with `name`, `kind` (`extrude`, `fillet`, …, for picking an icon), `title`, `settings` as label and value, and `parameters` with `label` and `expression`.
-- `upAxis`, `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.
+- `upAxis`: which way is up in its coordinates, `'z'`, `'y'` or another axis, with a minus when it is the other way (`'-z'`). A STEP file doesn't say, so there it is a guess, and worth letting people change.
+- `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.
 
 Call `design.dispose()` when it has one and you are done with the design. It stops the workers kept for rolling back and frees their memory, which can be a gigabyte for a very big Fusion design.
 

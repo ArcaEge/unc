@@ -3,6 +3,7 @@
 import { design } from '../../core/bodies.js';
 import { bodyFrom } from '../../kernels/shared.js';
 import { igesDetails, stepDetails, stepText } from './details.js';
+import { stepUpAxis } from './up.js';
 
 const TO_CM = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0];
 
@@ -34,6 +35,10 @@ export async function readStepFile(buffer, mesh, format = 'step') {
         if (format === 'step') details = stepDetails(new Uint8Array(buffer));
         if (format === 'iges') details = igesDetails(new Uint8Array(buffer));
     } catch { /* the header is a nicety */ }
+    if (format === 'step') {
+        const programs = details.filter(([label]) => label === 'Made with' || label === 'Exported by').map(([, value]) => value).join('\n');
+        result.upAxis = stepUpAxis(programs, bodies);
+    }
     return { ...result, details };
 }
 

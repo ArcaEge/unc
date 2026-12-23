@@ -12,6 +12,8 @@ A face is painted with its own appearance, or its body's, or that of the body's 
 
 The timeline follows the list of steps the design keeps, in its order (`inOrder` in `timeline.js`). A name that isn't on that list is part of another step. Rolled back, a component is left out until the step that brings it in.
 
+Which way is up comes from the design's saved front and top views (`readUpAxis` in `names.js`), so a design whose view cube was turned over stands as it does in Fusion.
+
 Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`). Components are always drawn where they end up, so a move or a joint changes nothing when rolled back. A step the file gives no name is called what it does where that is known, and "Unnamed step" where it isn't.
 
 ## FreeCAD: `.FCStd`
@@ -31,6 +33,8 @@ Not read: files from SolidWorks 2014 or older, and what a feature's dialog holds
 ## STEP, IGES, BREP: `.step` `.stp` `.igs` `.iges` `.brep` `.brp`
 
 Meshed by OpenCascade, with STEP's names, colours and assembly tree. There is no history in these.
+
+A STEP file doesn't say which way is up. `up.js` guesses from the program that wrote it and which way its flat faces point: SolidWorks, Inventor and Creo files stand on whichever of Y and Z has more, and any other is Z up unless it is plainly a slab on its edge.
 
 ## STL: `.stl`
 

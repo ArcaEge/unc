@@ -228,23 +228,35 @@ export function readRootName(segment) {
     return null;
 }
 
-// The design's up axis, 'y' or 'z', as set by Fusion's modelling orientation.
-// The named views are written as TOP, FRONT, RIGHT, each label followed by the
-// next view's camera, whose up vector sits 151 bytes after the label.
+// The design's up axis ('z', '-y', ...), as its modelling orientation and view
+// cube have it, or null.
+//
+// Its named views are written one after another: top, front, right and home,
+// each a camera followed by its name. The names are in the language Fusion ran
+// in and their distance from the camera depends on its version, so the cameras
+// are found by the field of view Fusion gives them, a double. After it, as
+// doubles too, come the eye at 8 bytes, the target at 36 and the up vector at
+// 60. The front view's up is the design's, and the top view looks down along it.
+const FIELD_OF_VIEW = [0x0c, 0x26, 0xf7, 0xf8, 0x41, 0x44, 0xd9, 0x3f];
 export function readUpAxis(segment) {
-    const needle = new Uint8Array(14);
-    needle[0] = 5;
-    [...'FRONT'].forEach((letter, k) => { needle[4 + k * 2] = letter.charCodeAt(0); });
-    for (let i = segment.indexOf(5); i >= 0 && i + 14 + 175 <= segment.length; i = segment.indexOf(5, i + 1)) {
-        let k = 1;
-        while (k < 14 && segment[i + k] === needle[k]) k++;
-        if (k < 14) continue;
-        const view = new DataView(segment.buffer, segment.byteOffset + i + 14 + 151, 24);
-        const [x, y, z] = [0, 8, 16].map((at) => view.getFloat64(at, true));
-        if (Math.abs(y) > 0.99 && Math.abs(x) < 0.01 && Math.abs(z) < 0.01) return 'y';
-        if (Math.abs(z) > 0.99 && Math.abs(x) < 0.01 && Math.abs(y) < 0.01) return 'z';
+    const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
+    const vector = (at) => [0, 8, 16].map((k) => view.getFloat64(at + k, true));
+    let top = null;
+    for (let i = segment.indexOf(FIELD_OF_VIEW[0]); i >= 0 && i + 84 <= segment.length; i = segment.indexOf(FIELD_OF_VIEW[0], i + 1)) {
+        if (!FIELD_OF_VIEW.every((byte, k) => segment[i + k] === byte)) continue;
+        const target = vector(i + 36);
+        const camera = { at: i, back: axisOf(vector(i + 8).map((eye, k) => eye - target[k])), up: axisOf(vector(i + 60)) };
+        if (top && i - top.at < 600 && camera.up && camera.up === top.back) return camera.up;
+        top = camera;
     }
     return null;
+}
+
+// The axis a direction runs along ('x', '-x', 'y', ...), if it is one.
+function axisOf(direction) {
+    const length = Math.hypot(...direction);
+    const k = direction.findIndex((value) => Math.abs(value) > 0.99 * length);
+    return length && k >= 0 ? `${direction[k] < 0 ? '-' : ''}${'xyz'[k]}` : null;
 }
 
 // Sketches are named in the timeline. Their creation order is the order the

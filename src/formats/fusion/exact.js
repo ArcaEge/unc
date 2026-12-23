@@ -4,7 +4,7 @@
 import { unzipEntry } from '../../core/zip.js';
 import { ready } from '../../kernels/module.js';
 import { readBrepBodies } from './brep.js';
-import { surfaceArea } from './names.js';
+import { nameOf, surfaceArea } from './names.js';
 
 // The bodies' exact geometry, or null. Skipped for a very big file, which
 // would hold the preview up.
@@ -52,7 +52,7 @@ export function describeFaces(component, records, breps) {
         return { area, centre: centre.map((v) => v / (area || 1)) };
     });
     for (const body of component.bodies) {
-        const at = records.findIndex((record) => `Body${record.number}` === body.name);
+        const at = records.findIndex((record) => nameOf(record) === body.name);
         const brep = at >= 0 ? breps[at] : null;
         if (!brep || !brep.surfaces || !body.faceStarts) continue;
         if (body.fromBrep) { body.faceSurfaces = brep.surfaces; continue; }
@@ -85,7 +85,7 @@ export function describeFaces(component, records, breps) {
 export function drawHiddenBodies(component, records, breps) {
     const still = [];
     for (const name of component.hidden) {
-        const at = records.findIndex((record) => `Body${record.number}` === name);
+        const at = records.findIndex((record) => nameOf(record) === name);
         const record = records[at];
         const brep = at >= 0 ? breps[at] : null;
         const area = brep ? surfaceArea(brep.triangles) : 0;

@@ -101,7 +101,7 @@ unc is plain ES modules and works as it is, served from your own site (its worke
 
 Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/cm³, angles in radians. Matrices are 16 numbers in column order, as three.js keeps them. Colours are RGB from 0 to 1.
 
-- `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies saved hidden with no shape). Positions are already applied, so everything draws where it is.
+- `components`: the first is the root. Each has `bodies`, `sketches`, `planes` (some formats) and `hidden` (names of bodies saved hidden that have no shape here). Positions are already applied, so everything draws where it is.
 - A body's `triangles` are unindexed, nine numbers each, with `normals` to match. `faceStarts` is the first triangle of each face, `edges` the outlines as line segments and `edgeStarts` the first segment of each edge.
 - `color` is one colour for the body; `colors`, where there is one, a colour for every corner. `opacity` is there for a body one can see through, such as glass.
 - A sketch's `lines` are segments, with `lineStarts` as for edges.
@@ -109,6 +109,16 @@ Lengths are in **centimetres**, areas in cm², volumes in cm³, densities in g/c
 - `upAxis`, `unit` (the unit to show measurements in), `details` (who saved it and when, as label and value), `material`, `picture`.
 
 Call `design.dispose()` when it has one and you are done with the design. It stops the workers kept for rolling back and frees their memory, which can be a gigabyte for a very big Fusion design.
+
+### Hidden bodies
+
+A design can hold bodies that were hidden when it was saved. Those that are quick to work out are already in their component's `bodies`, with `hidden` set, so start them switched off. A Fusion design that has `loadHidden` can have more:
+
+```js
+const found = await design.loadHidden({ ahead: true });
+```
+
+It adds them to their components' `bodies` and gives them as `[{ component, body }]`. Afterwards `component.hidden` has only the names of any that couldn't be drawn. It reads the design's exact shapes, which for a big design takes several seconds and a lot of memory. With `ahead` it gives `null` instead where that can't be done off the page or there isn't the memory to spare; leave it out when someone has asked to see them.
 
 ### Rolling back
 

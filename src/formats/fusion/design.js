@@ -6,15 +6,22 @@ import { paintBodies, readAppearances, readAssetNames } from './appearances.js';
 import { entryEnding, findUtf16 } from './bytes.js';
 import { nameComponentSketches, nameComponents, readComponents } from './components.js';
 import { describeFaces, drawHiddenBodies, readBreps } from './exact.js';
-import { historyEntry, lookOf, readHistoryOf } from './history.js';
+import { exactEntry, lookOf, readHistoryOf } from './history.js';
 import { bodyRecords, nameBodies, nameSketches, readBodies, readBodyRecords, readRootName, readUpAxis } from './names.js';
 import { multiply, placeComponent, readScene } from './scene.js';
 import { attachParameters, readParameters, readTimeline } from './timeline.js';
 
 const utf8 = new TextDecoder();
 
-// A function that reads histories, with how many bytes they unpack to.
-const sized = (read, entries) => Object.assign(read, { size: entries.reduce((sum, entry) => sum + (entry?.size || 0), 0) });
+// A function that reads histories, once however many ask, with how many bytes
+// they unpack to and `forget`, for when the crew that read them has stopped.
+function once(read, entries) {
+    let reading = null;
+    const ask = (crew) => (reading ||= read(crew).catch((error) => { reading = null; throw error; }));
+    ask.size = entries.reduce((sum, entry) => sum + (entry?.size || 0), 0);
+    ask.forget = () => { reading = null; };
+    return ask;
+}
 
 export async function readDesign(bytes) {
     const entries = listZip(bytes);
@@ -32,8 +39,12 @@ export async function readDesign(bytes) {
     const bulk = segment ? await unzipEntry(segment) : null;
     // The colour of a face given its own appearance, by the material id its
     // B-rep tags it with; set once the appearances are read.
-    const looks = { colour: () => null };
+    const looks = { colour: () => null, paint: () => {} };
     const faceColour = (id) => (bulk && id ? looks.colour(lookOf(bulk, id)) : null);
+    // Paints a body by its faces' own materials, as the drawn ones are.
+    faceColour.paint = (body, appearance, materials) => looks.paint(Object.assign(body, {
+        appearance: appearance || null, faceAppearances: Array.from(body.faceStarts, (_, k) => (materials?.[k] && lookOf(bulk, materials[k])) || null),
+    }));
     const features = bulk ? readTimeline(bulk) : [];
     const timeline = features.filter((feature) => !feature.copied);
     if (bulk) attachParameters(timeline, readParameters(bulk));
@@ -42,16 +53,21 @@ export async function readDesign(bytes) {
         // Each component names its own bodies; copies of one share them.
         components = nameComponents(components, design);
         const found = readBodies(bulk, components.flatMap((component) => component.component?.bodies || []));
+        // Newer files don't say whose each body is, so there all are looked
+        // through, and which are hidden isn't known until their exact shapes
+        // are read.
+        const everyBody = readBodyRecords(bulk);
         for (const component of components) {
             const ids = component.component?.bodies;
             component.hidden = ids ? nameBodies([component], bodyRecords(bulk, ids, found), component.matrix) : [];
+            if (!ids) nameBodies([component], everyBody, component.matrix, 0.1);
         }
         nameComponentSketches(components, features);
         // Each component's own history, from the B-rep file its record names.
         const histories = components.map((component) => (component.component?.brep ? entryEnding(entries, component.component.brep) : null));
         if (histories.some(Boolean)) {
-            componentHistories = sized((crew) => Promise.all(components.map((component, k) => (histories[k]
-                ? readHistoryOf(crew, histories[k], component, null, faceColour).catch((error) => { if (error.stopped) throw error; return null; }) : null))), histories);
+            componentHistories = once((crew) => Promise.all(components.map((component, k) => (histories[k]
+                ? readHistoryOf(crew, histories[k], component, { records: everyBody, own: false }, component.matrix, faceColour).catch((error) => { if (error.stopped) throw error; return null; }) : null))), histories);
             componentSections = components.map((component) => component.component?.section ?? -1);
         }
     } else if (components && bulk) {
@@ -88,8 +104,9 @@ export async function readDesign(bytes) {
             };
         }
         nameSketches(components, timeline);
-        const entry = historyEntry(entries);
-        brepHistory = sized((crew) => readHistoryOf(crew, entry, root, records, faceColour), [entry]);
+        const entry = exactEntry(entries);
+        // A linked design's root sits where the design that links it puts it.
+        if (entry) brepHistory = once((crew) => readHistoryOf(crew, entry, root, { records, own: true }, root.reference ? root.matrix : null, faceColour), [entry]);
     }
     const hiddenBodies = components ? components.flatMap((component) => component.hidden || []) : [];
     // The density of the design's physical material, in g/cm\u00b3.
@@ -111,6 +128,7 @@ export async function readDesign(bytes) {
         }
         paintBodies(components, appearances);
         looks.colour = (id) => (id && appearances.colours.get(id)?.rgb) || null;
+        looks.paint = (body) => paintBodies([{ bodies: [body] }], appearances);
         // Only a design with one physical material says which density every
         // body has; a body's own material isn't read.
         if (appearances.physical.size === 1 && appearances.densities.size === 1) {

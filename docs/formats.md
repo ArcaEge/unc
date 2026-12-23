@@ -4,7 +4,7 @@ Each has its own folder in `src/formats/`, and the comments there say how the fo
 
 ## Fusion: `.f3d`, `.f3z`
 
-A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved, for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed.
+A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved (the bigger ones when `loadHidden` asks), for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed.
 
 Not read: designs an assembly links to that aren't in the archive (listed in `references`), and steps the file has merged away (rollback says so in its `note`).
 

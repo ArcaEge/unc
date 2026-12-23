@@ -1060,7 +1060,7 @@ impl Sab {
         Ok(match &ty[..] {
             b"plane-surface" => Recipe::Plane(v(0), v(1), v(2)),
             b"cone-surface" => Recipe::Cone(v(0), v(1), v(2), d(1).unwrap_or(0.0), d(2).unwrap_or(1.0)),
-            b"sphere-surface" => Recipe::Sphere(v(0), d(0).map(f64::abs).unwrap_or(f64::NAN), v(1), v(2)),
+            b"sphere-surface" => Recipe::Sphere(v(0), d(0).unwrap_or(f64::NAN), v(1), v(2)),
             b"torus-surface" => Recipe::Torus(v(0), v(1), v(2), d(0).unwrap_or(f64::NAN), d(1).unwrap_or(f64::NAN)),
             b"spline-surface" => self.helix_surface(rec).unwrap_or_else(|| self.spline_surface_for(rec)),
             _ => Recipe::None,
@@ -1193,7 +1193,12 @@ impl Sab {
         let surface_rec = self.rec(view, fp.get(6).copied());
         let loops = self.face_loops(view, face, edges)?;
         if loops.is_empty() {
-            return Ok(Slot::Done(None));
+            // Only a whole sphere or torus has no edges.
+            let whole = !fp.get(3).is_some_and(|&x| x >= 0.0)
+                && surface_rec.as_ref().is_some_and(|rec| matches!(&self.type_of(rec)[..], b"sphere-surface" | b"torus-surface"));
+            if !whole {
+                return Ok(Slot::Done(None));
+            }
         }
         // A surface's record is never written over, so where it is stands for
         // what it says.
@@ -1201,7 +1206,7 @@ impl Sab {
             Some(Rec::Real(r, from)) => [r as u64, from as u64],
             _ => [u64::MAX; 2],
         };
-        let key = jobs::key_of(self.file, place, mv, &loops);
+        let key = jobs::key_of(self.file, place, self.first_true(face), mv, &loops);
         if view.number.is_some() {
             if let Some(found) = kept::find(&key) {
                 return Ok(Slot::Done(found));

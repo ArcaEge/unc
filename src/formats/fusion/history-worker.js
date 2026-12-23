@@ -6,7 +6,7 @@
 // of faces to mesh it asks the page for helpers: more of these workers, which
 // never see the file, only faces with all that it takes to mesh them.
 
-import { closeSab, finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
+import { finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
 import { ready } from '../../kernels/module.js';
 import { unzstd } from '../../kernels/zstd.js';
 
@@ -54,7 +54,8 @@ async function work() {
             await ready();
             if (ask.kind === 'load') postMessage({ id, ...load(ask) });
             if (ask.kind === 'state') {
-                const bodies = await state(fileOf(ask.key), ask.number);
+                const file = fileOf(ask.key);
+                const bodies = ask.number === null ? sabBodies(file, null) : await state(file, ask.number);
                 // Handed over, not copied: the page keeps each state it is given.
                 const transfer = bodies.flatMap((body) => (body ? [body.triangles, body.normals, body.faceStarts, body.edges, body.edgeStarts].map((array) => array.buffer) : []));
                 postMessage({ id, bodies }, transfer);
@@ -78,19 +79,15 @@ const fileOf = (key) => {
     return histories.get(key);
 };
 
-// Reads a history from its archive entry's bytes: its states, or null
-// without any. `packed` when the page has to unpack it.
+// Reads a history from its archive entry's bytes: its states, or only null,
+// the bodies as they are, without any. `packed` when the page has to unpack it.
 function load({ key, method, raw, size }) {
     const bytes = method === 93 ? unzstd(new Uint8Array(raw), size) : new Uint8Array(raw);
     if (!bytes) return { packed: true };
     const file = openSab(bytes);
     const states = sabStates(file);
-    if (!states?.length) {
-        closeSab(file);
-        return { states: null };
-    }
     histories.set(key, file);
-    return { states };
+    return { states: states?.length ? states : [null] };
 }
 
 // Lets messages in.

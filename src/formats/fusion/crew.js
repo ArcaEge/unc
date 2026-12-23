@@ -5,7 +5,7 @@
 import { newestOnly, workerClient } from '../../core/worker-client.js';
 import { unzipEntry } from '../../core/zip.js';
 import { ready } from '../../kernels/module.js';
-import { readBrepHistory } from './brep.js';
+import { readBrepBodies, readBrepHistory } from './brep.js';
 
 const start = () => new Worker(new URL('./history-worker.js', import.meta.url), { type: 'module' });
 
@@ -46,7 +46,6 @@ export function historyCrew() {
         };
         let answer = method === 0 || method === 93 ? await load({ method, size, raw: entry.raw }) : { packed: true };
         if (answer.packed) answer = await load({ method: 0, raw: await unzipEntry(entry) });
-        if (!answer.states) return null;
         return {
             states: answer.states,
             // One state is worked on at a time; asked for others meanwhile
@@ -59,8 +58,9 @@ export function historyCrew() {
     return {
         // Whether work can be done ahead without holding the page up.
         apart: client.available,
-        // The history in an archive's entry, or null without one: its states
-        // and a function giving one state's bodies, as a promise.
+        // The history in an archive's entry: its states, and a function giving
+        // one state's bodies, as a promise. Without a history there is one
+        // state, null: the bodies as they are.
         async open(entry) {
             if (client.available) {
                 try {
@@ -73,7 +73,9 @@ export function historyCrew() {
             const bytes = await unzipEntry(entry);
             await ready();
             const at = readBrepHistory(bytes);
-            return at ? { states: at.states, state: async (number) => at(number), ahead() {} } : null;
+            if (at) return { states: at.states, state: async (number) => at(number), ahead() {} };
+            const bodies = readBrepBodies(bytes);
+            return { states: [null], state: async () => bodies, ahead() {} };
         },
         // Nothing more is to be meshed ahead.
         quiet: () => client.tell({ kind: 'quiet' }),

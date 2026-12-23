@@ -1,14 +1,17 @@
 // The bodies as they were at each step of the timeline.
 
 import { findUtf16 } from './bytes.js';
+import { centreOfMass, nameOf, surfaceArea } from './names.js';
 import { place, rotate } from './scene.js';
 
 // The biggest B-rep this reads its history from, unpacked.
 const HISTORY_LIMIT = 96 * 1048576;
 
-// The archive's entry with the design's B-rep and its history, or null.
-export function historyEntry(entries) {
-    const entry = [...entries.entries()].find(([name]) => /Breps\.BlobParts\/[^/]+\.smbh$/.test(name))?.[1];
+// The archive's entry with the design's B-rep: the one that has its history,
+// or failing that (a design made without one) the one there is. Or null.
+export function exactEntry(entries) {
+    const all = [...entries.entries()];
+    const entry = (all.find(([name]) => /Breps\.BlobParts\/[^/]+\.smbh$/.test(name)) || all.find(([name]) => /Breps\.BlobParts\/[^/]+\.smb$/.test(name)))?.[1];
     return entry && entry.size <= HISTORY_LIMIT ? entry : null;
 }
 
@@ -33,17 +36,15 @@ export function lookOf(bulk, id) {
 // The design's bodies at each step, from the modelling kernel's own undo
 // history kept with the B-rep: a function of a timeline feature's state
 // number giving that step's bodies, named and coloured as the finished
-// model's are, or null for a file without the history. The history is in the
-// archive's `entry`, and `crew` reads it (crew.js).
-export async function readHistoryOf(crew, entry, component, records, faceColour = () => null) {
+// model's are, with the `states` there are (none in a file without the
+// history), and `hidden`, which gives the finished model's hidden bodies.
+// The history is in the archive's `entry`, and `crew` reads it (crew.js).
+// `records` says what the design knows of its bodies (or, not `own`, of every
+// component's), and `m` places them: a component's B-rep is in its own
+// coordinates.
+export async function readHistoryOf(crew, entry, component, { records, own }, m, faceColour) {
     if (!entry || entry.size > HISTORY_LIMIT) return null;
     const at = await crew.open(entry);
-    if (!at) return null;
-    const byName = new Map(component.bodies.map((body) => [body.name, body]));
-    // A component's B-rep is in its own coordinates; its occurrence places
-    // it, as the drawn bodies are, and a linked design's root sits where the
-    // design that links it puts it.
-    const m = records ? (component.reference ? component.matrix : null) : component.matrix;
     const placed = (brep) => {
         if (!m) return brep;
         const triangles = place(Float32Array.from(brep.triangles), m);
@@ -51,34 +52,14 @@ export async function readHistoryOf(crew, entry, component, records, faceColour 
         const edges = brep.edges ? place(Float32Array.from(brep.edges), m) : brep.edges;
         return { ...brep, triangles, normals, edges };
     };
-    // Which of a component's finished bodies are drawn: a body the scene
-    // doesn't show was hidden when the file was saved.
-    // (Matched by size and place, nearest first: the B-rep's own mesh of a
-    // swept or blended face can stray a little from Fusion's.)
-    let shown = null;
-    const last = at.states[at.states.length - 1];
+    // The finished model's bodies, and which drawn one each is, or null: a
+    // body the scene doesn't show was hidden when the file was saved.
     const finals = new Map();
-    for (const brep of await at.state(last)) if (brep && brep.finished >= 0 && brep.triangles.length) finals.set(brep.finished, brep);
-    if (!records) {
-        const drawn = component.bodies.map((body) => boxOf(body.triangles));
-        shown = new Map([...finals.keys()].map((k) => [k, null]));
-        const pairs = [];
-        for (const [k, brep] of finals) {
-            const box = boxOf(placed(brep).triangles);
-            const size = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
-            drawn.forEach((d, j) => {
-                if (!d) return;
-                const off = Math.max(...d.map((v, a) => Math.abs(v - box[a])));
-                if (off < Math.max(0.05, size * 0.15)) pairs.push([off, k, j]);
-            });
-        }
-        const taken = new Set();
-        for (const [, k, j] of pairs.sort((a, b) => a[0] - b[0])) {
-            if (shown.get(k) || taken.has(j)) continue;
-            shown.set(k, component.bodies[j]);
-            taken.add(j);
-        }
-    }
+    (await at.state(at.states[at.states.length - 1])).forEach((brep, k) => {
+        if (brep?.triangles.length && !(brep.finished < 0)) finals.set(brep.finished ?? k, brep);
+    });
+    const shown = matchDrawn(finals, component.bodies, placed);
+    const names = matchRecords(finals, shown, records, own);
     const painted = component.bodies.filter((body) => !body.hidden && colorOf(body)).map((body) => ({ body, box: boxOf(body.triangles) })).filter(({ box }) => box);
     const overlapping = (triangles) => {
         const box = boxOf(triangles);
@@ -151,20 +132,12 @@ export async function readHistoryOf(crew, entry, component, records, faceColour 
     };
     const stateAt = async (number) => (await at.state(number)).flatMap((brep) => {
         if (!brep || !brep.triangles.length) return [];
-        let finished;
-        let name;
-        if (records) {
-            const record = brep.finished >= 0 ? records[brep.finished] : null;
-            name = record ? `Body${record.number}` : 'Body';
-            finished = byName.get(name);
-        } else {
-            finished = brep.finished >= 0 ? shown.get(brep.finished) : undefined;
-            name = finished?.name || 'Body';
-        }
+        const finished = brep.finished >= 0 ? shown.get(brep.finished) : undefined;
+        const name = finished?.name || names.get(brep.finished)?.name || 'Body';
         // A body just as it ends up is drawn from Fusion's own mesh of it.
         const final = finals.get(brep.finished);
         if (finished && final && sameMesh(final.triangles, brep.triangles)) {
-            return [{ ...finished, hidden: false, fromBrep: false }];
+            return [{ ...finished, hidden: Boolean(finished.hidden), fromBrep: Boolean(finished.hidden) }];
         }
         const body = placed(brep);
         // A body the finished model no longer shows takes, face by face,
@@ -175,7 +148,7 @@ export async function readHistoryOf(crew, entry, component, records, faceColour 
             name, triangles: body.triangles, normals: body.normals, faceStarts: brep.faceStarts,
             edges: body.edges, edgeStarts: brep.edgeStarts, faceSurfaces: brep.surfaces, fromBrep: true,
             // A finished body the scene doesn't draw was hidden.
-            hidden: records ? Boolean(finished?.hidden) : finished === null,
+            hidden: finished === null || Boolean(finished?.hidden),
             appearance: finished?.appearance ?? null, faceAppearances: Array.from(brep.faceStarts, () => null),
             // Painted as the body ends up: its faces may change, but Fusion
             // keeps the body's appearance as the timeline rolls back.
@@ -187,9 +160,132 @@ export async function readHistoryOf(crew, entry, component, records, faceColour 
             appearanceName: look?.appearanceName,
         }];
     });
-    stateAt.states = at.states;
+    stateAt.states = at.states.filter((number) => number !== null);
     stateAt.ahead = at.ahead;
+    // The bodies that were hidden when the file was saved, made the first time
+    // they are asked for, and the names of any that came out wrong. They start
+    // switched off, as Fusion would show them.
+    let hidden = null;
+    stateAt.hidden = () => {
+        if (hidden) return hidden;
+        hidden = { bodies: [], refused: [] };
+        const most = 10 * Math.max(...[...shown.values()].map((body) => across(body?.triangles)), ...[...names.keys()].map((k) => across(finals.get(k).triangles)));
+        for (const [k, brep] of finals) {
+            if (shown.get(k)) continue;
+            const { name = `Body${k + 1}`, record } = names.get(k) || {};
+            // Only one that matches nothing the design knows can be so wrong
+            // as to be many times the size of all the others.
+            if (!record && most > 0 && across(brep.triangles) > most) {
+                hidden.refused.push(name);
+                continue;
+            }
+            const { triangles, normals, edges } = placed(brep);
+            const body = {
+                name, triangles, normals, faceStarts: brep.faceStarts, edges, edgeStarts: brep.edgeStarts,
+                faceSurfaces: brep.surfaces, hidden: true, fromBrep: true, area: record?.area ?? surfaceArea(triangles),
+            };
+            if (record?.volume) body.volume = record.volume;
+            if (record?.centre) body.centreOfMass = m ? placePoint(record.centre, m) : record.centre;
+            if (record?.inertia && !m) body.inertia = record.inertia;
+            faceColour.paint(body, record?.appearance, brep.faceMaterials);
+            shown.set(k, body);
+            hidden.bodies.push(body);
+        }
+        return hidden;
+    };
     return stateAt;
+}
+
+// Which drawn body each of the finished model's is, or null, by size and
+// place, nearest first: the B-rep's own mesh of a swept or blended face can
+// stray a little from Fusion's.
+function matchDrawn(finals, bodies, placed) {
+    const drawn = bodies.map((body) => boxOf(body.triangles));
+    const shown = new Map([...finals.keys()].map((k) => [k, null]));
+    const pairs = [];
+    for (const [k, brep] of finals) {
+        const box = boxOf(placed(brep).triangles);
+        const size = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
+        drawn.forEach((d, j) => {
+            if (!d) return;
+            const off = Math.max(...d.map((v, a) => Math.abs(v - box[a])));
+            // One further off is only its when nothing else is: every drawn
+            // body is one of these.
+            if (off < size * 0.5 || off < 0.05) pairs.push([off, k, j, off < Math.max(0.05, size * 0.15)]);
+        });
+    }
+    pairs.sort((a, b) => a[0] - b[0]);
+    const taken = new Set();
+    for (const near of [true, false]) {
+        for (const [, k, j, close] of pairs) {
+            if (close !== near || shown.get(k) || taken.has(j)) continue;
+            shown.set(k, bodies[j]);
+            taken.add(j);
+        }
+    }
+    return shown;
+}
+
+// What the design says of each of the finished model's bodies that isn't
+// drawn: { name, record }, by surface area and centre of mass, nearest first.
+// (The list keeps bodies that are gone, so a place in it says little.) Where
+// the list is this component's `own`, it is in the bodies' order: one whose
+// size it has wrong goes by those either side of it, for its name alone.
+function matchRecords(finals, shown, records, own) {
+    // A drawn body's own area is its record's: where alike ones share it, the
+    // nearest is its.
+    const free = records.filter((record) => record.area > 0);
+    for (const [k, body] of shown) {
+        if (!body?.area) continue;
+        const centre = centreOfMass(finals.get(k).triangles);
+        const far = (record) => (centre && record.centre ? Math.hypot(...centre.map((v, a) => v - record.centre[a])) : 0);
+        const mine = free.filter((record) => record.area === body.area).sort((a, b) => far(a) - far(b))[0];
+        if (mine) free.splice(free.indexOf(mine), 1);
+    }
+    const pairs = [];
+    for (const [k, brep] of finals) {
+        if (shown.get(k)) continue;
+        const area = surfaceArea(brep.triangles);
+        const centre = centreOfMass(brep.triangles);
+        const box = boxOf(brep.triangles);
+        const reach = Math.max(0.1, across(brep.triangles) * 0.1);
+        free.forEach((record, j) => {
+            const off = Math.abs(record.area - area) / record.area;
+            if (off > 0.05 || !record.centre) return;
+            const far = centre ? Math.hypot(...centre.map((v, a) => v - record.centre[a])) : 0;
+            // (A sheet has no volume to have a centre of, but is around its own.)
+            if (far > reach || record.centre.some((v, a) => v < box[a] - reach || v > box[a + 3] + reach)) return;
+            pairs.push([far / reach + off * 10, k, j]);
+        });
+    }
+    const names = new Map();
+    const taken = new Set();
+    for (const [, k, j] of pairs.sort((a, b) => a[0] - b[0])) {
+        if (names.has(k) || taken.has(j)) continue;
+        names.set(k, { name: nameOf(free[j]), record: free[j] });
+        taken.add(j);
+    }
+    if (own) {
+        const left = free.filter((_, j) => !taken.has(j)).map((record) => records.indexOf(record));
+        let before = -1;
+        for (const k of [...finals.keys()].sort((a, b) => a - b)) {
+            if (names.has(k)) { before = records.indexOf(names.get(k).record); continue; }
+            if (shown.get(k)) continue;
+            const at = left.find((j) => j > before);
+            if (at === undefined) break;
+            names.set(k, { name: nameOf(records[at]), record: null });
+            before = at;
+        }
+    }
+    return names;
+}
+
+const placePoint = (p, m) => [0, 1, 2].map((a) => m[a] * p[0] + m[a + 4] * p[1] + m[a + 8] * p[2] + m[a + 12]);
+
+// How far it is from one corner of some triangles' box to the other.
+function across(triangles) {
+    const box = boxOf(triangles);
+    return box ? Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) : 0;
 }
 
 // Per-vertex colours where any face has an appearance of its own, else null.

@@ -37,7 +37,7 @@ impl Recipe {
             Recipe::None => Ok(None),
             Recipe::Plane(a, b, c) => plane_surface(*a, *b, *c).map(Some),
             Recipe::Cone(a, b, c, sine, cosine) => cone_surface(*a, *b, *c, *sine, *cosine).map(Some),
-            Recipe::Sphere(a, radius, b, c) => sphere_surface(*a, *radius, *b, *c).map(Some),
+            Recipe::Sphere(a, radius, b, c) => sphere_surface(*a, radius.abs(), *b, *c).map(Some),
             Recipe::Torus(a, b, c, major, minor) => torus_surface(*a, *b, *c, *major, *minor, None).map(Some),
             Recipe::Helix(helix, out, along, middle) => Ok(Some(unc_geometry::faces::Face {
                 surface: Surface {
@@ -134,13 +134,14 @@ pub struct Job {
 }
 
 /// A face's key: all that its mesh is made from (see kept.rs), its boundary
-/// and its body's transform written out in full.
-pub fn key_of(file: u32, surface: [u64; 2], mv: &Option<Move>, loops: &[Vec<V3>]) -> Vec<u64> {
+/// and its body's transform written out in full. `reversed` is whether it
+/// faces against its surface's normal.
+pub fn key_of(file: u32, surface: [u64; 2], reversed: bool, mv: &Option<Move>, loops: &[Vec<V3>]) -> Vec<u64> {
     let points: usize = loops.iter().map(|ring| 1 + 3 * ring.len()).sum();
     let mut key = Vec::with_capacity(points + 21);
     key.push(file as u64);
     key.extend(surface);
-    key.push(mv.is_some() as u64);
+    key.push(mv.is_some() as u64 | (reversed as u64) << 1);
     if let Some(m) = mv {
         for row in [m.x, m.y, m.z, m.t] {
             key.push(row.is_some() as u64);
@@ -159,7 +160,7 @@ pub fn key_of(file: u32, surface: [u64; 2], mv: &Option<Move>, loops: &[Vec<V3>]
 fn read_key(key: &[u64]) -> Option<(Option<Move>, Vec<Vec<V3>>)> {
     let mut at = 4;
     let mut mv = None;
-    if *key.get(3)? != 0 {
+    if *key.get(3)? & 1 != 0 {
         let row = |k: usize| (key[k] != 0).then(|| [1, 2, 3].map(|j| f64::from_bits(key[k + j])));
         key.get(20)?;
         mv = Some(Move { x: row(4), y: row(8), z: row(12), t: row(16), scale: f64::from_bits(key[20]) });
@@ -195,6 +196,16 @@ impl Job {
             face = sphere_through(&flat)?;
         }
         if let Some(f) = face.as_mut() {
+            // Which of the two parts its boundary cuts a ball or a ring into is
+            // the face. (One with a radius below zero faces inwards.)
+            let size = match self.recipe {
+                Recipe::Sphere(_, radius, ..) => radius,
+                Recipe::Torus(.., minor) => minor,
+                _ => 0.0,
+            };
+            if size != 0.0 && !matches!(f.surface.shape, Shape::Plane { .. }) {
+                f.surface.outside = if (size < 0.0) != (self.key[3] & 2 != 0) { -1.0 } else { 1.0 };
+            }
             f.fit(&flat);
         }
         let piece = mesh::mesh_face(face.as_ref().map(|f| &f.surface), &loops).map_err(|_| Thrown)?;
@@ -347,7 +358,7 @@ mod tests {
             (Recipe::None, &None, vec![]),
         ]
         .into_iter()
-        .map(|(recipe, mv, loops)| Job { key: key_of(1, [2, 3], mv, &loops), recipe })
+        .map(|(recipe, mv, loops)| Job { key: key_of(1, [2, 3], false, mv, &loops), recipe })
         .collect();
         let answer = read_answer(&mesh_apart(&packed(&jobs)), jobs.len()).unwrap();
         for (job, apart) in jobs.iter().zip(&answer) {
@@ -367,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_damaged_message_is_refused() {
-        let job = Job { key: key_of(1, [2, 3], &None, &square(0.0)), recipe: Recipe::None };
+        let job = Job { key: key_of(1, [2, 3], false, &None, &square(0.0)), recipe: Recipe::None };
         let whole = packed(&[job]);
         assert!(mesh_apart(&whole[..whole.len() - 8]).is_empty());
         let answer = mesh_apart(&whole);

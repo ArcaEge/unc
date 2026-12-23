@@ -36,10 +36,13 @@ export function readBodies(segment, ids) {
     const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
     const wanted = new Set(ids);
     const found = new Map();
-    for (let i = 120; i + 40 < segment.length && found.size < wanted.size; i++) {
+    // Found by their underscore, which is 6 bytes into the string.
+    for (let under = segment.indexOf(0x5f, 126); under >= 0 && found.size < wanted.size; under = segment.indexOf(0x5f, under + 1)) {
+        const i = under - 6;
+        if (i + 40 >= segment.length) break;
         const length = segment[i];
         if (length < 3 || length > 20 || segment[i + 1] || segment[i + 2] || segment[i + 3]) continue;
-        if (segment[i + 4] !== 0x30 || segment[i + 5] || segment[i + 6] !== 0x5f || segment[i + 7]) continue;
+        if (segment[i + 4] !== 0x30 || segment[i + 5] || segment[i + 7]) continue;
         let id = 0;
         for (let k = 2; k < length; k++) {
             const digit = segment[i + 4 + k * 2] - 0x30;
@@ -52,10 +55,12 @@ export function readBodies(segment, ids) {
         if (tag <= i - 120) continue;
         const end = i + 4 + length * 2;
         let number = null;
+        let look = {};
         for (let q = end + 12; q + 4 + 72 + 20 < Math.min(segment.length, i + 600); q++) {
             if (view.getUint32(q, true) !== 36 || !readString(view, q)?.text.match(/^[0-9a-f-]{36}$/i)) continue;
             const value = view.getUint32(q + 4 + 72 + 16, true);
             if (value >= 1 && value <= 100000) number = value;
+            look = lookAfter(segment, view, q + 4 + 72);
             break;
         }
         // The area is followed by a zero and the body's centre of mass, then
@@ -67,7 +72,7 @@ export function readBodies(segment, ids) {
         const area = view.getFloat64(at, true);
         const centre = [16, 24, 32].map((k) => view.getFloat64(at + k, true));
         const volume = at + 180 <= segment.length ? view.getFloat64(at + 172, true) : NaN;
-        const record = { number, area, centre: centre.every(Number.isFinite) ? centre : null };
+        const record = { number, ...look, area, centre: centre.every(Number.isFinite) ? centre : null };
         if (Number.isFinite(volume) && volume > 0 && volume < 1e9 && area > 0) {
             record.volume = volume;
             const [ixx, iyy, izz, pxy, pxz, pyz] = [48, 56, 64, 72, 80, 88].map((k) => view.getFloat64(at + k, true));
@@ -89,6 +94,30 @@ export function readBodies(segment, ids) {
     return found;
 }
 
+// What a body's record goes on to say, from `at`: its material (two GUIDs and
+// a name), what it was renamed to, if it was, and its appearance's id. The name
+// ends 28 bytes before that id.
+const GUID = /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/;
+function lookAfter(segment, view, at) {
+    const end = Math.min(segment.length - 80, at + 900);
+    for (let q = at, seen = 0; q < end; q++) {
+        if (view.getUint32(q, true) !== 36) continue;
+        const id = readString(view, q)?.text;
+        if (!id || !GUID.test(id)) continue;
+        if (++seen < 3) { q += 75; continue; }
+        for (let from = q - 34; from > q - 160; from -= 2) {
+            if (from + 4 + view.getUint32(from, true) * 2 !== q - 28) continue;
+            const name = readString(view, from)?.text;
+            if (name && !/^[0-9a-f-]{36}$/i.test(name) && /^[\p{L}\p{N}\p{P}\p{Zs}\p{S}]+$/u.test(name)) return { name, appearance: id };
+        }
+        return { appearance: id };
+    }
+    return {};
+}
+
+// What a body is called: as it was renamed, or as Fusion numbers it.
+export const nameOf = (record) => record.name || `Body${record.number}`;
+
 // The bodies with the given ids, in that order, numbered by the file or,
 // failing that, by their place in the list.
 export function bodyRecords(segment, ids, found = readBodies(segment, ids)) {
@@ -107,7 +136,7 @@ export function readBodyRecords(segment) {
 }
 
 // A closed mesh's centre of mass, or null when it encloses no volume.
-function centreOfMass(triangles) {
+export function centreOfMass(triangles) {
     let volume = 0;
     const sum = [0, 0, 0];
     for (let i = 0; i < triangles.length; i += 9) {
@@ -126,7 +155,8 @@ function centreOfMass(triangles) {
 // their areas agree and, among those, when their centres of mass do, so
 // identical bodies side by side keep their own names. A record's centre is
 // in its component's coordinates; `matrix` places it where the body is drawn.
-export function nameBodies(components, records, matrix = null) {
+// Where the records are every component's, a match must be within `reach` too.
+export function nameBodies(components, records, matrix = null, reach = Infinity) {
     const unused = records.map((record) => {
         const c = record.centre;
         if (!c || !matrix) return record;
@@ -139,12 +169,13 @@ export function nameBodies(components, records, matrix = null) {
         const score = (record) => {
             const off = Math.abs(record.area - area) / Math.max(record.area, 1e-6);
             if (off > 0.01) return Infinity;
-            return centre && record.centre ? Math.hypot(...centre.map((v, a) => v - record.centre[a])) : off;
+            const far = centre && record.centre ? Math.hypot(...centre.map((v, a) => v - record.centre[a])) : off;
+            return far <= reach ? far : Infinity;
         };
         let match = -1;
         unused.forEach((record, k) => { if (score(record) < (match < 0 ? Infinity : score(unused[match]))) match = k; });
         if (match < 0) continue;
-        body.name = `Body${unused[match].number}`;
+        body.name = nameOf(unused[match]);
         // Fusion's own surface area, exact where the mesh's is near, and
         // its own volume, centre of mass and moments.
         body.area = unused[match].area;
@@ -156,7 +187,7 @@ export function nameBodies(components, records, matrix = null) {
     // A record with no surface at all is a body some later feature used up
     // (joined into another, say): Fusion lists it nowhere, so neither does
     // the preview. The rest were hidden when the design was saved.
-    return unused.filter((record) => record.area > 0).map((record) => `Body${record.number}`);
+    return unused.filter((record) => record.area > 0).map(nameOf);
 }
 
 // The root component's name: the first string after "arrangementsContainer"

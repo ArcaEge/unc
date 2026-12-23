@@ -168,10 +168,13 @@ impl Face {
         }
         if let Shape::Cone { centre, axis, radius, slope, .. } = &mut self.surface.shape {
             let (mut sh, mut sr, mut shh, mut shr) = (0.0, 0.0, 0.0, 0.0);
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
             for &p in points {
                 let q = sub3(p, *centre);
                 let h = dot3(q, *axis);
                 let r = length3(sub3(q, scale3(*axis, h)));
+                low = low.min(h);
+                high = high.max(h);
                 sh += h;
                 sr += r;
                 shh += h * h;
@@ -184,6 +187,11 @@ impl Face {
             let level = spread.abs() <= (n * sr.abs() / n * 1e-4).powi(2);
             if n > 2.0 && spread.abs() > 1e-12 && !level {
                 *slope = (n * shr - sh * sr) / spread;
+                // A cylinder's boundary, a hair off round, fits a cone whose tip
+                // is a kilometre away, which its face doesn't run to.
+                if (*slope * (high - low)).abs() < (sr / n).abs() * 1e-4 {
+                    *slope = 0.0;
+                }
                 *radius = (sr - *slope * sh) / n;
             } else if truthy(n) {
                 *radius = (sr - *slope * sh) / n;

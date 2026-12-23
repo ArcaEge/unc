@@ -615,8 +615,130 @@ fn follow(surface: &Surface, a: (V3, V2), b: (V3, V2), deeper: u32, out: &mut Ve
     follow(surface, there, b, deeper - 1, out);
 }
 
+/// Every side of the loops' that is somewhere from `lo` to one time round from
+/// it along `axis`, cut there: a loop that goes round five times has five.
+fn every_lap(loops: &[Unwrapped], axis: usize, lo: f64) -> Vec<(V2, V2)> {
+    let hi = lo + TWO_PI;
+    let mut out = Vec::new();
+    for Unwrapped { uv, turns } in loops {
+        for k in 0..uv.len() {
+            let a = uv[k];
+            let mut b = uv[(k + 1) % uv.len()];
+            if k + 1 == uv.len() {
+                b[axis] += turns[axis] * TWO_PI;
+            }
+            let (a, b) = if a[axis] < b[axis] { (a, b) } else { (b, a) };
+            let mut shift = ((a[axis] - lo) / TWO_PI).floor() * TWO_PI;
+            while b[axis] - shift > lo {
+                let along = |x: f64| -> V2 {
+                    let t = ((x - (a[axis] - shift)) / (b[axis] - a[axis])).clamp(0.0, 1.0);
+                    let mut p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    p[axis] = x;
+                    p
+                };
+                let (from, to) = (jmax(a[axis] - shift, lo), jmin(b[axis] - shift, hi));
+                if to > from {
+                    out.push((along(from), along(to)));
+                }
+                shift += TWO_PI;
+            }
+        }
+    }
+    out
+}
+
+/// What is between each odd one of `sides` and the next, going across `axis`,
+/// cut into slabs at every corner of theirs and every one of `cuts`, so each
+/// piece has four straight sides. It holds however often they go round, which
+/// a triangulation with holes doesn't.
+fn slabs(mut sides: Vec<(V2, V2)>, axis: usize, cuts: &[Vec<f64>]) -> Vec<[V2; 3]> {
+    let other = 1 - axis;
+    let mut at: Vec<f64> = cuts[axis].clone();
+    at.extend(sides.iter().flat_map(|side| [side.0[axis], side.1[axis]]));
+    at.sort_by(|a, b| by(*a, *b));
+    at.dedup_by(|a, b| *a - *b < 1e-9);
+    sides.sort_by(|a, b| by(a.0[axis], b.0[axis]));
+    let mut next = 0;
+    let mut open: Vec<(V2, V2)> = Vec::new();
+    let mut out = Vec::new();
+    for ends in at.windows(2) {
+        let middle = (ends[0] + ends[1]) / 2.0;
+        while next < sides.len() && sides[next].0[axis] < middle {
+            open.push(sides[next]);
+            next += 1;
+        }
+        open.retain(|side| side.1[axis] > middle);
+        let height = |side: &(V2, V2), x: f64| {
+            let t = ((x - side.0[axis]) / (side.1[axis] - side.0[axis])).clamp(0.0, 1.0);
+            side.0[other] + (side.1[other] - side.0[other]) * t
+        };
+        let mut crossed: Vec<(f64, f64, f64)> = open.iter().map(|side| (height(side, middle), height(side, ends[0]), height(side, ends[1]))).collect();
+        crossed.sort_by(|a, b| by(a.0, b.0));
+        for pair in crossed.chunks_exact(2) {
+            let corner = |x: f64, y: f64| {
+                let mut p = [0.0, 0.0];
+                p[axis] = x;
+                p[other] = y;
+                p
+            };
+            let whole = vec![corner(ends[0], pair[0].1), corner(ends[1], pair[0].2), corner(ends[1], pair[1].2), corner(ends[0], pair[1].1)];
+            for band in cuts[other].windows(2) {
+                let piece = if cuts[other].len() > 2 { clip_band(&whole, other, band[0], band[1]) } else { whole.clone() };
+                for k in 2..piece.len() {
+                    let t = [piece[0], piece[k - 1], piece[k]];
+                    if signed_area(&t).abs() > 1e-14 {
+                        out.push(t);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A sphere turned so that its poles are well away from the face's boundary, or
+/// None where they are already: which way round a pole a side goes can't be
+/// told when it all but goes through it.
+fn turned_sphere(surface: &Surface, loops: &[Vec<V3>]) -> Option<Surface> {
+    let Shape::Sphere { centre, radius, pole, .. } = &surface.shape else { return None };
+    let points: Vec<V3> = loops.iter().flatten().map(|&p| unit3(sub3(p, *centre))).collect();
+    if points.is_empty() {
+        return None;
+    }
+    // The cosine of how near either pole the boundary comes.
+    let nearest = |pole: V3| points.iter().map(|&p| dot3(p, pole).abs()).fold(0.0, f64::max);
+    if nearest(*pole) < 0.985 {
+        return None;
+    }
+    // Directions evenly over half a sphere, along a spiral.
+    const TRIES: usize = 64;
+    let (mut best, mut least) = (*pole, nearest(*pole) - 0.005);
+    for k in 0..TRIES {
+        let z = (k as f64 + 0.5) / TRIES as f64;
+        let out = (1.0 - z * z).sqrt();
+        let turn = k as f64 * 2.399963229728653;
+        let way = [out * unsafe { cos(turn) }, out * unsafe { sin(turn) }, z];
+        let near = nearest(way);
+        if near < least {
+            (best, least) = (way, near);
+        }
+    }
+    if best == *pole {
+        return None;
+    }
+    let a = across(best);
+    Some(Surface {
+        shape: Shape::Sphere { centre: *centre, radius: *radius, a, b: cross3(best, a), pole: best },
+        periodic: surface.periodic,
+        step: surface.step,
+        outside: surface.outside,
+    })
+}
+
 /// onSurface: None where it can't (and the boundary is used instead).
 pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
+    let turned = turned_sphere(surface, loops);
+    let surface = turned.as_ref().unwrap_or(surface);
     let loops: &[Vec<V3>] = &loops.iter().map(|ring| followed(surface, ring)).collect::<Vec<_>>();
     let mut facing = 1.0;
     let unwrapped: Vec<Unwrapped> = loops.iter().map(|ring| unwrap(surface, ring)).collect();
@@ -631,6 +753,9 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
     let mut outer: Vec<V2>;
     let holes: Vec<Vec<V2>>;
     let mut outer_ring: Option<usize> = None;
+    // The boundary's sides, where a loop of it goes round more than once, as a
+    // thread's foot does on the shaft it is on: no cut along the shaft misses it.
+    let mut coiled: Option<Vec<(V2, V2)>> = None;
     if !around.is_empty() {
         let axis = wrap_axis as usize;
         let other = 1 - axis;
@@ -694,11 +819,20 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
                 let sample = surface.from_uv(low[mid]);
                 let mut ahead = low[mid];
                 ahead[other] += 1e-4;
-                let mut along = low[(low.len() - 1).min(mid + 1)];
-                along[other] = low[mid][other];
+                // (A chain runs forwards along the axis.)
+                let mut along = low[mid];
+                along[axis] += 1e-4;
                 let looking_out = dot3(cross3(sub3(surface.from_uv(along), sample), sub3(surface.from_uv(ahead), sample)), surface.normal(sample)) * low_direction;
-                let s = sign(looking_out);
-                if !(s == surface.outside) {
+                // Which way a grid's own normal points says nothing of the
+                // solid. It is a blend's, so the face is the shorter way round.
+                let other_way = match surface.shape {
+                    Shape::Grid { .. } => {
+                        let middle = |chain: &[V2]| chain.iter().map(|p| p[other]).sum::<f64>() / chain.len() as f64;
+                        middle(high) - middle(low) > PI
+                    }
+                    _ => sign(looking_out) != surface.outside,
+                };
+                if other_way {
                     let wrapped: Vec<V2> = low
                         .iter()
                         .map(|p| {
@@ -729,6 +863,14 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
             outer.extend_from_slice(&cap);
         }
         let lo = jmin(u0, u0 + TWO_PI);
+        let laps = |uv: &[V2]| (max_of(uv.iter().map(|p| p[axis])) - min_of(uv.iter().map(|p| p[axis]))) / TWO_PI;
+        if !surface.periodic[other] && (rest.iter().any(|&k| laps(&unwrapped[k].uv) >= 1.0) || around.iter().any(|&k| laps(&unwrapped[k].uv) > 1.25)) {
+            let mut sides = every_lap(&unwrapped, axis, lo);
+            if chains.len() == 1 {
+                sides.push((outer[outer.len() - 1], outer[outer.len() - 2]));
+            }
+            coiled = Some(sides);
+        }
         holes = rest
             .iter()
             .map(|&k| {
@@ -744,6 +886,27 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
                     .collect()
             })
             .collect();
+    } else if unwrapped.is_empty() {
+        // A whole sphere or torus, which has no edges.
+        let (low, high) = match &surface.shape {
+            Shape::Sphere { .. } => (-PI / 2.0, PI / 2.0),
+            Shape::Torus { lemon: None, .. } => (-PI, PI),
+            _ => return None,
+        };
+        outer = vec![[-PI, low], [PI, low], [PI, high], [-PI, high]];
+        holes = Vec::new();
+    } else if matches!(surface.shape, Shape::Sphere { .. }) && truthy(surface.outside) && unwrapped.iter().all(|x| signed_area(&x.uv) * surface.outside < 0.0) {
+        // A ball with bites out of it: the face is on the left of its loops,
+        // so outside them all.
+        outer = vec![[-PI, -PI / 2.0], [PI, -PI / 2.0], [PI, PI / 2.0], [-PI, PI / 2.0]];
+        holes = unwrapped
+            .iter()
+            .map(|x| x.uv.clone())
+            .collect();
+        coiled = Some(every_lap(&unwrapped, 0, -PI));
+        let sides = coiled.as_mut().unwrap();
+        sides.push(([-PI, -PI / 2.0], [PI, -PI / 2.0]));
+        sides.push(([-PI, PI / 2.0], [PI, PI / 2.0]));
     } else {
         let areas: Vec<f64> = unwrapped.iter().map(|x| signed_area(&x.uv).abs()).collect();
         let biggest = max_of(areas.iter().copied());
@@ -835,6 +998,11 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
     let steps = surface.step;
     let bounds: Vec<V2> = (0..2)
         .map(|axis| {
+            if let Some(sides) = &coiled {
+                let all = sides.iter().flat_map(|side| [side.0[axis], side.1[axis]]);
+                let lo = min_of(all.clone());
+                return [lo, if axis as i32 == wrap_axis { lo + TWO_PI } else { max_of(all) }];
+            }
             let all = rings.iter().flat_map(|r| r.iter().map(move |p| p[axis]));
             let lo = min_of(all.clone());
             let hi = max_of(all);
@@ -884,6 +1052,12 @@ pub fn on_surface(surface: &Surface, loops: &[Vec<V3>]) -> Option<Piece> {
         .collect();
     let mut triangles: Vec<[(V3, V3); 3]> = Vec::new();
     let mut cell_area = 0.0;
+    if let Some(sides) = coiled {
+        for t in slabs(sides, wrap_axis as usize, &cuts) {
+            triangles.push([corner(t[0]), corner(t[1]), corner(t[2])]);
+        }
+        return Some(emit(&triangles));
+    }
     if cuts[0].len() >= 2 {
         for i in 0..cuts[0].len() - 1 {
             let (u0, u1) = (cuts[0][i], cuts[0][i + 1]);
@@ -1418,9 +1592,6 @@ pub fn from_boundary(loops: &[Vec<V3>]) -> Option<Piece> {
 /// Err where JavaScript would have thrown.
 pub fn mesh_face(surface: Option<&Surface>, loops: &[Vec<V3>]) -> Result<Option<Piece>, ()> {
     unsafe { FAILED = false }
-    if loops.is_empty() {
-        return Ok(None);
-    }
     if let Some(s) = surface {
         let piece = on_surface(s, loops);
         if failed() {
@@ -1430,9 +1601,85 @@ pub fn mesh_face(surface: Option<&Surface>, loops: &[Vec<V3>]) -> Result<Option<
             return Ok(piece);
         }
     }
+    if loops.is_empty() {
+        return Ok(None);
+    }
     let piece = from_boundary(loops);
     if failed() {
         return Err(());
     }
     Ok(piece)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::faces::{cone_surface, sphere_surface};
+
+    fn area(surface: &Surface, loops: &[Vec<V3>]) -> f64 {
+        let Ok(Some(piece)) = mesh_face(Some(surface), loops) else { panic!("not meshed") };
+        let at = |t: &[f64], k: usize| [t[k], t[k + 1], t[k + 2]];
+        piece.positions.chunks_exact(9).map(|t| length3(cross3(sub3(at(t, 3), at(t, 0)), sub3(at(t, 6), at(t, 0)))) / 2.0).sum()
+    }
+    fn near(found: f64, wanted: f64) {
+        assert!((found / wanted - 1.0).abs() < 0.01, "{found} isn't {wanted}");
+    }
+    /// Points along a curve of the angle, from one to the other.
+    fn along(from: f64, to: f64, n: usize, at: impl Fn(f64) -> V3) -> Vec<V3> {
+        (0..n).map(|k| at(from + (to - from) * k as f64 / n as f64)).collect()
+    }
+    const UP: V3 = [0.0, 0.0, 1.0];
+    const ACROSS: V3 = [1.0, 0.0, 0.0];
+
+    #[test]
+    fn a_ball_with_no_edges_is_whole() {
+        let ball = sphere_surface(Some([1.0, 2.0, 3.0]), 2.0, Some(ACROSS), Some(UP)).ok().unwrap();
+        near(area(&ball.surface, &[]), 16.0 * PI);
+    }
+
+    #[test]
+    fn a_ball_is_right_wherever_its_edge_is() {
+        // Cut off flat at 1.2 of its radius of 2, facing each way in turn, the
+        // last through its poles.
+        for (i, j, k) in [(0, 1, 2), (1, 2, 0), (2, 0, 1)] {
+            let ball = |outside: f64| {
+                let mut ball = sphere_surface(Some([0.0; 3]), 2.0, Some(ACROSS), Some(UP)).ok().unwrap().surface;
+                ball.outside = outside;
+                ball
+            };
+            let ring = along(0.0, TWO_PI, 48, |t| unsafe {
+                let mut p = [0.0; 3];
+                (p[i], p[j], p[k]) = (1.6 * cos(t), 1.6 * sin(t), 1.2);
+                p
+            });
+            // The face is on the left: the small cap, or going round the
+            // other way the rest of the ball.
+            near(area(&ball(1.0), &[ring.clone()]), 4.0 * PI * (2.0 - 1.2));
+            near(area(&ball(1.0), &[ring.into_iter().rev().collect()]), 4.0 * PI * (2.0 + 1.2));
+        }
+    }
+
+    #[test]
+    fn a_shaft_leaves_out_a_thread_that_goes_round_it_three_times() {
+        let shaft = cone_surface(Some([0.0; 3]), Some(UP), Some(ACROSS), 0.0, 1.0).ok().unwrap().surface;
+        let on = |t: f64, z: f64| unsafe { [cos(t), sin(t), z] };
+        let round = |z: f64| move |t: f64| on(t, z);
+        let laps = 3.0 * TWO_PI;
+        let climb = |t: f64| 1.0 + t / TWO_PI * 0.8;
+        let mut thread = along(0.0, laps, 144, |t| on(t, climb(t) + 0.3));
+        thread.extend(along(laps, 0.0, 144, |t| on(t, climb(t))));
+        let loops = [along(0.0, TWO_PI, 48, round(0.0)), along(TWO_PI, 0.0, 48, round(5.0)), thread];
+        near(area(&shaft, &loops), 5.0 * TWO_PI - 0.3 * laps);
+    }
+
+    #[test]
+    fn a_cone_that_all_but_is_a_cylinder_is_one() {
+        let mut face = cone_surface(Some([0.0; 3]), Some(UP), Some(ACROSS), 1e-9, 1.0).ok().unwrap();
+        let ring = |r: f64, z: f64| along(0.0, TWO_PI, 24, move |t| unsafe { [r * cos(t), r * sin(t), z] });
+        let loops = [ring(1.0, 0.0), ring(1.00001, 1.0).into_iter().rev().collect::<Vec<_>>()];
+        face.fit(&loops.concat());
+        let Shape::Cone { slope, .. } = face.surface.shape else { panic!("not a cone") };
+        assert_eq!(slope, 0.0);
+        near(area(&face.surface, &loops), TWO_PI);
+    }
 }

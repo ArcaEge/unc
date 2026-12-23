@@ -67,7 +67,7 @@ export interface Design {
     upAxis: 'x' | 'y' | 'z';
     /** The unit its measurements are shown in. */
     unit: string;
-    /** Bodies the file names but holds no shape for. */
+    /** Bodies the file names that have no shape here (yet: see loadHidden). */
     hiddenBodies: string[];
     /** Designs it refers to that aren't in the file. */
     references: string[];
@@ -85,6 +85,12 @@ export interface Design {
     rollback?(count: number): Promise<Rollback>;
     /** Whether rollback is quick enough to follow a drag. */
     rollbackLive?: boolean;
+    /**
+     * Works out the bodies that were hidden when the file was saved, and adds
+     * them to their components with `hidden` set. With `ahead` it gives null
+     * where that would hold the page up or take too much memory.
+     */
+    loadHidden?(options?: { ahead?: boolean }): Promise<{ component: number; body: Body }[] | null>;
     loadTimeline?(): Promise<Step[] | { steps: Step[]; sketches?: unknown[]; planes?: unknown[]; sketchesFailed?: boolean }>;
     /** What each face is, for formats that read it separately. */
     exactFaces?: (() => Promise<unknown>) | null;

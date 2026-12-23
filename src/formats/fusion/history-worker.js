@@ -6,8 +6,9 @@
 // of faces to mesh it asks the page for helpers: more of these workers, which
 // never see the file, only faces with all that it takes to mesh them.
 
+import { printOf } from '../../core/kept.js';
 import { finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
-import { ready } from '../../kernels/module.js';
+import { memorySize, ready } from '../../kernels/module.js';
 import { unzstd } from '../../kernels/zstd.js';
 
 // How much work (walkSab's measure) a millisecond does, about; how much is
@@ -58,7 +59,8 @@ async function work() {
                 const bodies = ask.number === null ? sabBodies(file, null) : await state(file, ask.number);
                 // Handed over, not copied: the page keeps each state it is given.
                 const transfer = bodies.flatMap((body) => (body ? [body.triangles, body.normals, body.faceStarts, body.edges, body.edgeStarts].map((array) => array.buffer) : []));
-                postMessage({ id, bodies }, transfer);
+                for (const body of bodies) if (body) body.print = printOf(body);
+                postMessage({ id, bodies, memory: memorySize() + helpers.reduce((sum, helper) => sum + helper.memory, 0) }, transfer);
             }
             if (ask.kind === 'ahead') {
                 const { numbers } = ask;
@@ -151,6 +153,7 @@ function addHelper(port) {
     const helper = {
         busy: false,
         gone: false,
+        memory: 0,
         mesh(bytes, done) {
             helper.busy = true;
             answer = done;
@@ -165,7 +168,8 @@ function addHelper(port) {
     };
     port.onmessage = ({ data }) => {
         helper.busy = false;
-        answer(data);
+        helper.memory = data.memory;
+        answer(data.answer);
     };
     helpers.push(helper);
 }
@@ -187,6 +191,6 @@ function help(port) {
         } catch {
             // The faces are meshed by whoever lent them.
         }
-        port.postMessage(answer, answer ? [answer.buffer] : []);
+        port.postMessage({ answer, memory: memorySize() }, answer ? [answer.buffer] : []);
     };
 }

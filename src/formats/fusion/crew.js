@@ -2,6 +2,7 @@
 // page's side. A design has one crew for all its components and the designs
 // it links to, started when its history is first needed.
 
+import { room } from '../../core/kept.js';
 import { newestOnly, workerClient } from '../../core/worker-client.js';
 import { unzipEntry } from '../../core/zip.js';
 import { ready } from '../../kernels/module.js';
@@ -19,6 +20,7 @@ const HELPERS = 3;
 
 export function historyCrew() {
     let helpers = [];
+    const kept = room();
     const dismiss = () => { helpers.forEach((helper) => helper.terminate()); helpers = []; };
     const client = workerClient(start, (message) => {
         if (message.failed) dismiss();
@@ -37,6 +39,12 @@ export function historyCrew() {
         }
     });
 
+    // Steps are near each other by their place among the states.
+    const shelfOf = (states) => {
+        const places = new Map(states.map((number, k) => [number, k]));
+        return kept.shelf((number) => places.get(number) ?? 0);
+    };
+
     async function ask(entry) {
         const key = client.key();
         const { method, size } = entry;
@@ -50,7 +58,11 @@ export function historyCrew() {
             states: answer.states,
             // One state is worked on at a time; asked for others meanwhile
             // (the timeline being dragged), only the newest waits its turn.
-            state: newestOnly(async (number) => (await client.ask({ kind: 'state', key, number })).bodies),
+            state: newestOnly(async (number) => {
+                const { bodies, memory } = await client.ask({ kind: 'state', key, number });
+                kept.worker('reader', memory);
+                return bodies;
+            }, shelfOf(answer.states)),
             ahead: (numbers) => client.tell({ kind: 'ahead', key, numbers }),
         };
     }
@@ -72,13 +84,13 @@ export function historyCrew() {
             }
             const bytes = await unzipEntry(entry);
             await ready();
-            const at = readBrepHistory(bytes);
-            if (at) return { states: at.states, state: async (number) => at(number), ahead() {} };
+            const at = readBrepHistory(bytes, { keep: false });
+            if (at) return { states: at.states, state: newestOnly(async (number) => at(number), shelfOf(at.states)), ahead() {} };
             const bodies = readBrepBodies(bytes);
             return { states: [null], state: async () => bodies, ahead() {} };
         },
         // Nothing more is to be meshed ahead.
         quiet: () => client.tell({ kind: 'quiet' }),
-        stop() { dismiss(); client.stop(); },
+        stop() { dismiss(); client.stop(); kept.clear(); },
     };
 }

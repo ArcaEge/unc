@@ -2,7 +2,8 @@
 // page's own thread: reading one takes a moment and meshing a state can take
 // seconds, and the timeline should stay draggable meanwhile.
 
-import { ready } from '../../kernels/module.js';
+import { printOf } from '../../core/kept.js';
+import { memorySize, ready } from '../../kernels/module.js';
 import { partitionTransmits, readHistory } from './parasolid.js';
 
 // The handler is set at once and each message waits for the WebAssembly
@@ -32,9 +33,9 @@ onmessage = async ({ data }) => {
             const transfer = [];
             const bodies = history.state(data.index).map(({ triangles, normals, faceStarts }) => {
                 transfer.push(triangles.buffer, normals.buffer, faceStarts.buffer);
-                return { triangles, normals, faceStarts };
+                return { triangles, normals, faceStarts, print: printOf({ triangles, normals, faceStarts }) };
             });
-            postMessage({ id, bodies }, transfer);
+            postMessage({ id, bodies, memory: memorySize() }, transfer);
         }
     } catch (error) {
         postMessage({ id, error: String(error?.message || error) });

@@ -1,5 +1,6 @@
 // The part's bodies as they were after each feature.
 
+import { room } from '../../core/kept.js';
 import { newestOnly, workerClient } from '../../core/worker-client.js';
 import { ready } from '../../kernels/module.js';
 import { partitionTransmits, readHistory } from './parasolid.js';
@@ -47,6 +48,7 @@ export async function partHistory(sections, timeline, drawn) {
 const client = workerClient(() => new Worker(new URL('./history-worker.js', import.meta.url), { type: 'module' }));
 
 async function openPartHistory(partition) {
+    const kept = room();
     if (client.available) {
         try {
             const key = client.key();
@@ -57,8 +59,12 @@ async function openPartHistory(partition) {
             // timeline being dragged), only the newest waits its turn.
             return {
                 names,
-                state: newestOnly(async (index) => (await client.ask({ kind: 'state', key, index })).bodies),
-                close: () => client.tell({ kind: 'close', key }),
+                state: newestOnly(async (index) => {
+                    const { bodies, memory } = await client.ask({ kind: 'state', key, index });
+                    kept.worker('reader', memory);
+                    return bodies;
+                }, kept.shelf()),
+                close: () => { client.tell({ kind: 'close', key }); kept.clear(); },
             };
         } catch {
             // A browser that can't start one reads it here.

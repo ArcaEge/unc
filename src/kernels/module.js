@@ -35,6 +35,9 @@ export function exportsOf() {
     return e;
 }
 
+// How much memory the module has here, in bytes. It never gets less.
+export const memorySize = () => e?.memory.buffer.byteLength || 0;
+
 // The module's memory as numbers. It moves when it grows, so the view is
 // asked for again after every call that may have grown it.
 let view = null;

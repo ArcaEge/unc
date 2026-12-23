@@ -229,7 +229,7 @@ export namespace measure {
     function properties(design: Design, bodies: Body[], mass?: (body: Body) => Mass): Properties;
 }
 /** Runs work(key) one at a time, keeps the answers, and drops all but the newest waiting ask. */
-export function newestOnly<K, T>(work: (key: K) => Promise<T>): (key: K) => Promise<T>;
+export function newestOnly<K, T>(work: (key: K) => Promise<T>, done?: { has(key: K): boolean; get(key: K): T | undefined; set(key: K, answer: T): unknown }): (key: K) => Promise<T>;
 
 // ---------- plugins ----------
 

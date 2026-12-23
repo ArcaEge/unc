@@ -128,7 +128,9 @@ It adds them to their components' `bodies` and gives them as `[{ component, body
 const { bodies, replaces, note } = await design.rollback(4);
 ```
 
-`bodies` are the ones to draw, each `{ component, body }`; `replaces(body)` says whether a finished body gives way to them. `bodies: null` means it looks as it does finished, and `note` says so when that is because the file skips the step. `design.rollbackLive` says it is quick enough to follow a slider. `newestOnly` helps when it isn't.
+`bodies` are the ones to draw, each `{ component, body }`; `replaces(body)` says whether a finished body gives way to them. `bodies: null` means it looks as it does finished, and `note` says so when that is because the file skips the step. `design.rollbackLive` says it is quick enough to follow a slider. `newestOnly` helps when it isn't. It keeps every answer, unless you give it something with a Map's `has`, `get` and `set` to keep them in.
+
+Steps shown before are kept so that they come back at once, and the ones furthest from where you are are let go of before the tab reaches about 3 GB.
 
 ### Moving an assembly
 

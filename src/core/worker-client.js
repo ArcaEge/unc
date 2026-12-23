@@ -51,10 +51,9 @@ export function workerClient(start, other = () => {}) {
     };
 }
 
-// `work(key)`, one key at a time, each answer kept. Asked for others
+// `work(key)`, one key at a time, each answer kept in `done`. Asked for others
 // meanwhile, only the newest waits its turn; the rest are superseded.
-export function newestOnly(work) {
-    const done = new Map();
+export function newestOnly(work, done = new Map()) {
     let busy = false;
     let next = null;
     const run = (key, settle) => {

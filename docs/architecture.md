@@ -48,6 +48,12 @@ Fusion's and SolidWorks' histories are read in workers, since one state can take
 
 A Fusion design has a crew of its own (`formats/fusion/crew.js`). One worker reads the history and answers for it. When a state has a lot of faces to mesh, up to three more help, leaving a core for the page. They never see the file: each is lent some faces with all it takes to mesh them (`crates/fusion/src/jobs.rs`), so they need little memory. A helper that fails or doesn't answer is done without. `design.dispose()` ends the crew and gives its memory back.
 
+## What is kept while rolling back
+
+Each step that has been shown is kept, so that going back to it is immediate, within a limit for the whole tab: 3 GB, or less where the device says it has little memory (`core/kept.js`). A body that a step leaves as it was is kept once however many steps show it. A worker names each body by all its numbers (`printOf`), so the page needn't compare them. Past the limit the steps furthest from the one being shown go, those behind it sooner than those ahead, and are meshed again if they are gone back to.
+
+Browsers don't tell a page what it takes, so it is added up: the meshes kept, the memory of each worker's WebAssembly module, the drawn step three times over (as read, as drawn, and on the graphics card) and 256 MB for the page itself.
+
 ## Work done ahead
 
 Once a Fusion design is open and the page is idle, its history is read and the faces of a few likely steps are meshed, so that the first rollback is quick (`core/background.js`, `getReady` in `formats/fusion/rollback.js`). A rollback that is asked for goes first. Opening another file, calling off the opening or `dispose()` stops it. It is left out for big files on a device short of memory, and in Node.

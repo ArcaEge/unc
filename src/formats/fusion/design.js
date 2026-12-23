@@ -2,14 +2,14 @@
 // the designs it links to.
 
 import { listZip, unzipEntry } from '../../core/zip.js';
-import { paintBodies, readAppearances, readAssetNames } from './appearances.js';
-import { designEntries, entryEnding, findUtf16 } from './bytes.js';
+import { isUnpainted, paintBodies, readAppearances, readAssetNames } from './appearances.js';
+import { designEntries, entryEnding, findUtf16, tagsIn } from './bytes.js';
 import { nameComponentSketches, nameComponents, readComponents } from './components.js';
 import { describeFaces, drawHiddenBodies, readBreps } from './exact.js';
 import { exactEntry, lookOf, readHistoryOf } from './history.js';
 import { bodyRecords, nameBodies, nameSketches, readBodies, readBodyRecords, readRootName, readUpAxis } from './names.js';
 import { copyGroup, multiply, placeComponent, readScene } from './scene.js';
-import { drawExact, readOccurrences } from './undrawn.js';
+import { drawExact, PLACE, readOccurrences, rigidAt } from './undrawn.js';
 import { attachParameters, inOrder, readParameters, readTimeline } from './timeline.js';
 
 const utf8 = new TextDecoder();
@@ -24,13 +24,15 @@ function once(read, entries) {
     return ask;
 }
 
+// The design segment. (One first made in an older Fusion is just "Design1".)
+const segmentIn = (entries) => entryEnding(entries, 'FusionDesignSegmentType1/BulkStream.dat') || entryEnding(entries, 'Design1/BulkStream.dat');
+
 export async function readDesign(bytes) {
     const entries = designEntries(listZip(bytes));
     const world = entryEnding(entries, 'OGS/DefaultScene/world');
     const stream = entryEnding(entries, 'OGS/DefaultScene/stream_mesh_000');
     const packed = entryEnding(entries, 'OGS/DefaultScene/Fusion_mesh_000');
-    // (An older Fusion's was just "Design1".)
-    const segment = entryEnding(entries, 'FusionDesignSegmentType1/BulkStream.dat') || entryEnding(entries, 'Design1/BulkStream.dat');
+    const segment = segmentIn(entries);
     let exactFaces = null;
     let brepHistory = null;
     let componentHistories = null;
@@ -156,6 +158,11 @@ export async function readDesign(bytes) {
             } catch { /* colours are a nicety */ }
         }
         paintBodies(components, appearances);
+        // A linked design put in with an appearance has it from this one.
+        for (const place of linkPlaces) {
+            const colour = place.look && appearances.colours.get(place.look);
+            if (colour?.rgb) place.paint = { rgb: colour.rgb, name: appearances.lookNames.get(appearances.looks.get(place.look)) || null };
+        }
         looks.colour = (id) => (id && appearances.colours.get(id)?.rgb) || null;
         looks.paint = (body) => paintBodies([{ bodies: [body] }], appearances);
         // Only a design with one physical material says which density every
@@ -181,12 +188,30 @@ export async function readDesign(bytes) {
 // again for each.
 const READ_AGAIN = 4;
 
+// Gives the occurrence whose record holds what is at a place in the design
+// segment, as { id, at }, or null. `ids` are some of the occurrences', which
+// say which class of record is theirs.
+const RECORD_LENGTH = 1000;
+function occurrenceRecords(bulk, view, ids) {
+    const classOf = (at) => String.fromCharCode(bulk[at + 4], bulk[at + 5], bulk[at + 6]);
+    const tags = tagsIn(bulk).filter((at) => at + 11 <= bulk.length);
+    const counts = new Map();
+    for (const at of tags) if (ids.has(view.getUint32(at + 7, true))) counts.set(classOf(at), (counts.get(classOf(at)) || 0) + 1);
+    const theirs = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const records = tags.filter((at) => classOf(at) === theirs);
+    return (place) => {
+        const at = records.findLast((record) => record <= place);
+        return at === undefined || place - at > RECORD_LENGTH ? null : { id: view.getUint32(at + 7, true), at };
+    };
+}
+
 // An .f3z's root design can be an assembly of the other designs in it,
 // each an external reference ("XREF"): its RedirectionsStream lists them,
-// each with a GUID that the root's design segment writes once for each time it
-// is placed, 34 bytes before the number of the occurrence, which the scene has
-// the place of. Where it doesn't, the GUID is just after (or, for some, just
-// before) the reference's placement, a row-major 4×4 of doubles. Each referenced design's components join the root's, moved
+// each with a GUID that is in the record of every occurrence of it (undrawn.js
+// has the rest of that record), and the scene has the place of each occurrence.
+// One the scene doesn't have is where its record puts it. Where no record has
+// the GUID, it is just after (or, for some, just before) the reference's
+// placement, a row-major 4×4 of doubles. Each referenced design's components join the root's, moved
 // there, the referenced design's own root named as Fusion names it, with
 // its version. Returns the names of the designs placed.
 export async function placeReferences(design, rootBytes, entries, names) {
@@ -194,7 +219,7 @@ export async function placeReferences(design, rootBytes, entries, names) {
     if (!design.components) return placed;
     const rootEntries = designEntries(listZip(rootBytes));
     const redirections = entryEnding(rootEntries, 'RedirectionsStream.dat');
-    const segment = entryEnding(rootEntries, 'FusionDesignSegmentType1/BulkStream.dat');
+    const segment = segmentIn(rootEntries);
     if (!redirections || !segment) return placed;
     let stream;
     try { stream = JSON.parse(utf8.decode(await unzipEntry(redirections))); } catch { return placed; }
@@ -211,6 +236,7 @@ export async function placeReferences(design, rootBytes, entries, names) {
         // As the scene's are: column by column.
         return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 1];
     };
+    const recordOf = occurrenceRecords(bulk, view, new Set(design.linkPlaces.map((place) => place.id)));
     for (const reference of listOf(stream?.references)) {
         if (reference.type !== 'XREF' || !entries.has(reference.relativePath)) continue;
         const guid = listOf(reference.properties).map((p) => p.neutronRole?.value).find(Boolean);
@@ -218,15 +244,12 @@ export async function placeReferences(design, rootBytes, entries, names) {
         const found = [];
         for (let at = 0; (at = findUtf16(bulk, guid, at, bulk.length)) >= 0; at += guid.length * 2) found.push(at);
         if (!found.length) continue;
-        const places = found.flatMap((at) => {
-            const id = at + guid.length * 2 + 38 <= bulk.length ? view.getUint32(at + guid.length * 2 + 34, true) : null;
-            return design.linkPlaces.filter((place) => place.id === id).map((place) => ({ at, ...place }));
-        });
+        const records = found.map((at) => ({ at, record: recordOf(at) })).filter(({ record }) => record);
+        const places = records.flatMap(({ at, record }) => design.linkPlaces.filter((place) => place.id === record.id).map((place) => ({ at, ...place })));
         if (!places.length) {
-            // The nearest placement to the GUID.
-            const [at] = found;
-            let matrix = null;
-            for (let d = 0; d < 800 && !matrix; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
+            const [{ at, record } = { at: found[0], record: null }] = records;
+            let matrix = record && rigidAt(view, record.at + PLACE);
+            for (let d = 0; d < 800 && !matrix && !record; d++) matrix = matrixAt(at - 4 - 128 - d) || matrixAt(at + guid.length * 2 + d);
             places.push({ at, matrix, parentInstance: null });
         }
         let file;
@@ -243,8 +266,14 @@ export async function placeReferences(design, rootBytes, entries, names) {
         const copies = own ? null : places.map((_, k) => (k ? first.components.map(copyGroup) : null));
         const name = names.get(reference.relativePath) || 'Design';
         const version = versions.get(reference.relativePath);
-        for (const [k, { at, id: occurrence, matrix, parentInstance }] of places.entries()) {
+        const bare = first.components.map((component) => component.bodies.map(isUnpainted));
+        for (const [k, { at, id: occurrence, matrix, parentInstance, paint }] of places.entries()) {
             const referenced = !k ? first : own ? await readDesign(file) : { ...first, copyOf: first, components: copies[k], timeline: [], exactFaces: null, brepHistory: null, componentHistories: null };
+            if (paint) {
+                referenced.components.forEach((component, c) => component.bodies.forEach((body, b) => {
+                    if (bare[c]?.[b]) Object.assign(body, { color: paint.rgb, appearanceName: paint.name });
+                }));
+            }
             placeLink(design, referenced, { at, occurrence, matrix, parent: design.components.findIndex((component) => component.instance !== undefined && component.instance === parentInstance), name: version ? `${name} v${version}` : name });
         }
         placed.add(reference.relativePath);

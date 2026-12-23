@@ -179,6 +179,11 @@ export function readAssetNames(file, into) {
     }
 }
 
+// The bodies painted as their physical material is, having no appearance of
+// their own.
+const unpainted = new WeakSet();
+export const isUnpainted = (body) => unpainted.has(body);
+
 // Gives each body a colour, or one per vertex when its faces differ. A face
 // with no appearance has its body's, and a body with none has its physical
 // material's.
@@ -203,6 +208,7 @@ export function paintBodies(components, appearances) {
         // See-through only where every face is. Even clear glass shows a little.
         const clear = Math.min(...body.faceAppearances.map((id) => appearances.colours.get(colourOf(id) ? id : body.appearance)?.clear || 0));
         if (clear > 0 && clear <= 1) body.opacity = 1 - 0.7 * clear;
+        if (!colourOf(body.appearance) && !body.faceAppearances.some(colourOf)) unpainted.add(body);
         delete body.faceAppearances;
         delete body.appearance;
         delete body.material;

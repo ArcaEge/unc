@@ -32,7 +32,12 @@ const MESH = 'OgsSimpleMesh';
 // the label. The last one before a "Sketch3D" places that sketch's plane;
 // its curves are written in the sketch's own 2D coordinates.
 const TRANSFORM = 'TransformAttribute';
-const OVERRIDE = 'OverrideTransformAttribute';
+// What an occurrence is changed to where it is used, written after everything
+// else: its place, its appearance and whether it is shown. The path after each
+// says which occurrence, by those it is inside.
+const MOVED = 'OverrideTransformAttribute';
+const REPAINTED = 'FOverrideProteinEffectAttribute';
+const SWITCHED = 'OverrideVisibilityAttribute';
 const PASSIVE_PATH = 'PersistentPassiveNodePath';
 // Written before a face's or a body's label with the id of the appearance
 // Fusion paints it with. A face's own appearance wins over its body's.
@@ -194,19 +199,45 @@ function nodeIdAfter(bytes, from, limit = 200) {
 }
 
 // Where a joint or a drag has moved an occurrence, the scene keeps its
-// transform as it was made and adds an override that names that transform
-// and gives where it now is, in the world.
+// transform as it was made and adds an override that gives where it now is, in
+// the design as a whole. An occurrence given an appearance, or switched on or
+// off, inside another has an override that says so too. Each is by its path, the
+// id of the root component and then of the occurrences down to that one: copies
+// of a component share what is inside them, so its own id alone could be any of
+// theirs. `roots` are the root components.
 function readOverrides(world, view) {
-    const overrides = new Map();
-    for (const { end } of findLabels(world, new Set([OVERRIDE]))) {
-        const matrix = readPlacement(view, end + 5);
-        const path = findLabels(world.subarray(end, Math.min(world.length, end + 400)), new Set([PASSIVE_PATH]))[0];
-        if (!matrix || !path) continue;
-        const own = nodeIdAfter(world, end + path.end, 120);
-        const target = own && nodeIdAfter(world, own.end, 160);
-        if (target) overrides.set(target.id, matrix);
+    const overrides = { roots: new Set(), places: new Map(), looks: new Map(), shown: new Map() };
+    for (const { label, end } of findLabels(world, new Set([MOVED, REPAINTED, SWITCHED]))) {
+        const look = label === REPAINTED ? lookIdAt(world, view, end + 5) : null;
+        const from = look?.end ?? end;
+        const path = findLabels(world.subarray(from, Math.min(world.length, from + 400)), new Set([PASSIVE_PATH]))[0];
+        const own = path && nodeIdAfter(world, from + path.end, 120);
+        const along = own && occurrencesAt(view, own.end);
+        if (!along) continue;
+        overrides.roots.add(along[0]);
+        const key = along.join();
+        if (label === REPAINTED) {
+            if (look) overrides.looks.set(key, look.id);
+        } else if (label === SWITCHED) {
+            overrides.shown.set(key, view.getUint32(end, true) !== 0);
+        } else {
+            const matrix = readPlacement(view, end + 5);
+            if (matrix) overrides.places.set(key, matrix);
+        }
     }
     return overrides;
+}
+
+// The root component and the occurrences in a node path, or null. The
+// path is how many steps it has, then the id of each (big-endian, in twelve
+// bytes): the root component, an occurrence in it, that one's component, an
+// occurrence in that, and so on. One that ends on a component's own content is
+// of something in it, not of an occurrence.
+function occurrencesAt(view, at) {
+    const count = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
+    if (count < 2 || count % 2 || count > 128 || at + 4 + count * 12 > view.byteLength) return null;
+    const id = (k) => view.getUint32(at + 4 + k * 12 + 8, false);
+    return [id(0), ...Array.from({ length: count / 2 }, (_, k) => id(k * 2 + 1))];
 }
 
 export function place(lines, m) {
@@ -229,7 +260,7 @@ export function rotate(vectors, m) {
     return vectors;
 }
 
-const linksOf = (frame) => [...frame.links.map(({ id, matrix }) => ({ id, matrix, parentInstance: frame.instance ?? null })), ...frame.children.flatMap(linksOf)];
+const linksOf = (frame) => [...frame.links.map(({ id, matrix, look }) => ({ id, matrix, parentInstance: frame.instance ?? null, ...(look ? { look } : {}) })), ...frame.children.flatMap(linksOf)];
 
 // Which component worlds are written out once and placed again, by node id.
 function repeatedWorlds(world, view, labels) {
@@ -244,6 +275,40 @@ function repeatedWorlds(world, view, labels) {
         own.set(at, { id: node.id, again });
     }
     return { repeated, own };
+}
+
+// Puts everything inside a component's world where its occurrences do, from
+// the outside in: each occurrence's content moves by its own transform, then
+// by those of the occurrences around it (`outer`, innermost first), except
+// that an override's place is already the design's. An appearance given to an
+// occurrence is for the bodies in it that have none of their own. `along` is the
+// path to here, empty outside the root component.
+function settle(frame, overrides, along = [], outer = [], look = null) {
+    const here = !along.length && overrides.roots.has(frame.component) ? [frame.component] : along;
+    const changed = ({ occurrence, local }) => {
+        const path = here.length ? [...here, occurrence] : here;
+        const key = path.join();
+        const moved = overrides.places.get(key);
+        return { path, steps: moved ? [moved] : local ? [local, ...outer] : outer, look: overrides.looks.get(key) || look, shown: overrides.shown.get(key) };
+    };
+    frame.links = frame.links.flatMap((link) => {
+        const { steps, look: own } = changed({ occurrence: link.id, local: link.local });
+        const matrix = steps.reduce((inner, step) => (inner ? multiply(step, inner) : step), null);
+        return link.local || steps !== outer ? [{ id: link.id, matrix, look: own }] : [];
+    });
+    for (const child of frame.children) {
+        const { path, steps, look: own, shown } = changed(child);
+        for (const group of child.groups) {
+            for (const matrix of steps) {
+                placeComponent(group, matrix);
+                group.matrix = group.matrix ? multiply(matrix, group.matrix) : matrix;
+            }
+            if (group.matrix) group.offset = [group.matrix[12], group.matrix[13], group.matrix[14]];
+            if (shown !== undefined) group.off = !shown;
+            if (own) for (const body of group.bodies) body.appearance ||= own;
+        }
+        settle(child, overrides, path, steps, own);
+    }
 }
 
 const copyArray = (array) => array && array.slice();
@@ -360,8 +425,6 @@ export function readScene(world, stream, packed = null) {
     let faceAppearances = [];
     let material = null;
     let placement = null;
-    let placementId = null;
-    const overrides = readOverrides(world, view);
     const originals = new Map();
     // Where the last visibility mask is that says hidden.
     let hiddenAt = -Infinity;
@@ -447,7 +510,6 @@ export function readScene(world, stream, packed = null) {
         }
         if (label === TRANSFORM) {
             placement = end + 5;
-            placementId = nodeIdAfter(world, end + 69, 80)?.id ?? null;
             continue;
         }
         if (label === WORLD) {
@@ -475,21 +537,17 @@ export function readScene(world, stream, packed = null) {
             if (!closing) {
                 // (Its own visibility mask is always zero.)
                 const id = view.getUint32(at - 13, false);
-                const matrix = placement !== null && at - placement < 300
-                    ? (placementId && overrides.get(placementId)) || readPlacement(view, placement) : null;
-                if (matrix) frames[frames.length - 1].links.push({ id, matrix, moved: Boolean(placementId && overrides.get(placementId)) });
+                const local = placement !== null && at - placement < 300 ? readPlacement(view, placement) : null;
+                frames[frames.length - 1].links.push({ id, local });
                 continue;
             }
             const frame = closing;
             closing = null;
             const near = placement !== null && at - placement < 300;
             frame.off = near && hiddenAt > placement;
-            const moved = near && placementId ? overrides.get(placementId) : null;
-            const matrix = moved || (near ? readPlacement(view, placement) : null);
-            // Moved, its place is already in the world: the components
-            // around it don't move it again.
-            frame.moved = Boolean(moved);
-            frame.instance = view.getUint32(at - 13, false);
+            frame.local = near ? readPlacement(view, placement) : null;
+            frame.occurrence = view.getUint32(at - 13, false);
+            frame.instance = frame.occurrence;
             // A component with nothing of its own drawn (only components
             // inside it) still has its place in the browser.
             if (!frame.groups.length && (frame.children.length || frame.links.length)) {
@@ -501,9 +559,8 @@ export function readScene(world, stream, packed = null) {
                 group.instance = frame.instance;
                 group.off = frame.off;
                 group.componentId = frame.component;
-                group.offset = matrix ? [matrix[12], matrix[13], matrix[14]] : [0, 0, 0];
-                group.matrix = matrix;
-                if (matrix) placeComponent(group, matrix);
+                group.offset = [0, 0, 0];
+                group.matrix = null;
             }
             // What is inside another of a component is another too.
             const renumber = (f) => {
@@ -514,17 +571,6 @@ export function readScene(world, stream, packed = null) {
                 }
             };
             if (frame.again) renumber(frame);
-            // The components inside it move with it.
-            if (matrix) {
-                const inner = (f) => f.children.filter((child) => !child.moved).flatMap((child) => [...child.groups, ...inner(child)]);
-                const linked = (f) => [...f.links.filter((link) => !link.moved), ...f.children.filter((child) => !child.moved).flatMap(linked)];
-                for (const link of linked(frame)) link.matrix = multiply(matrix, link.matrix);
-                for (const group of inner(frame)) {
-                    placeComponent(group, matrix);
-                    group.matrix = group.matrix ? multiply(matrix, group.matrix) : matrix;
-                    group.offset = [group.matrix[12], group.matrix[13], group.matrix[14]];
-                }
-            }
             continue;
         }
         if (label === APPEARANCE || label === MATERIAL) {
@@ -605,6 +651,7 @@ export function readScene(world, stream, packed = null) {
         if (mesh) take(kind, mesh);
     }
     close();
+    settle(frames[0], readOverrides(world, view));
     // Each group says which occurrence's group it sits in, if any.
     for (const group of components) {
         group.parentInstance = group.frame?.parent?.instance ?? null;

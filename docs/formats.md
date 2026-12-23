@@ -4,7 +4,7 @@ Each has its own folder in `src/formats/`, and the comments there say how the fo
 
 ## Fusion: `.f3d`, `.f3z`
 
-A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved (the bigger ones when `loadHidden` asks), for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed, as many times as they are.
+A `.f3d` is a zip holding the meshes Fusion last drew, so bodies come straight from those. Exact shapes are read too (`crates/fusion`): for bodies that were hidden when it was saved (the bigger ones when `loadHidden` asks), for telling measuring what each face is, and for rolling back, since Fusion keeps its modelling history in the file. A `.f3z` is a design with the ones it links to, drawn where they are placed, as many times as they are. A component used more than once is written out once, and what was moved, given an appearance or switched off inside only one of its copies is so in that one alone.
 
 Only the folder marked `[Active]` is read. A design can hold others, such as the simplified copy a simulation study works on, with a timeline and names of its own. One saved by an older Fusion may have no drawn meshes, and is drawn from its exact shapes instead (`undrawn.js`).
 

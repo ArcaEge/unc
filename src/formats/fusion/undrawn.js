@@ -17,7 +17,7 @@ const AT_ONCE = 4;
 // component it sits in, as row-major doubles, left out when it hasn't moved.
 const ID = 7;
 const COMPONENT = 25;
-const PLACE = 209;
+export const PLACE = 209;
 // A component's record lists the occurrences in it about this far in, one every
 // eleven bytes.
 const LISTED = [600, 1400];
@@ -26,7 +26,7 @@ const STEP = 11;
 const PATH = 25;
 const ENTRY = 15;
 
-function rigidAt(view, at) {
+export function rigidAt(view, at) {
     if (at + 128 > view.byteLength) return null;
     const m = Array.from({ length: 16 }, (_, k) => view.getFloat64(at + k * 8, true));
     if (m[12] || m[13] || m[14] || m[15] !== 1 || !m.every((v) => Math.abs(v) < 1e6)) return null;

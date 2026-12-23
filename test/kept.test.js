@@ -91,6 +91,15 @@ test('a step let go of is worked out again, the same', async () => {
     assert.deepEqual(asked, [0, 1, 2, 3, 4, 0]);
 });
 
+test('a step asked for twice at once is worked out once', async () => {
+    const asked = [];
+    const state = newestOnly(async (k) => { asked.push(k); return k; });
+    const [one, same, left, newest, too] = [state(1), state(1), state(2), state(3), state(3)];
+    await assert.rejects(left, /superseded/);
+    assert.deepEqual(await Promise.all([one, same, newest, too]), [1, 1, 3, 3]);
+    assert.deepEqual(asked, [1, 3]);
+});
+
 test('takes less on a small device', () => {
     const GB = 2 ** 30;
     // Firefox and Safari don't say.

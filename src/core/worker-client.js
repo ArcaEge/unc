@@ -6,6 +6,7 @@
 export function workerClient(start, other = () => {}) {
     let worker = null;
     let asks = 0;
+    let keys = 0;
     const waiting = new Map();
     const running = () => {
         if (worker) return worker;
@@ -14,7 +15,7 @@ export function workerClient(start, other = () => {}) {
             const ask = waiting.get(data.id);
             waiting.delete(data.id);
             if (!ask) { other(data); return; }
-            if (data.error) ask.reject(new Error(data.error)); else ask.resolve(data);
+            if (data.error) ask.reject(Object.assign(new Error(data.error), { gone: data.gone })); else ask.resolve(data);
         };
         worker.onerror = (event) => {
             event.preventDefault?.();
@@ -28,7 +29,7 @@ export function workerClient(start, other = () => {}) {
     return {
         get available() { return typeof Worker !== 'undefined'; },
         // A name for something the worker keeps between asks.
-        key: () => `h${asks + 1}`,
+        key: () => `h${++keys}`,
         async ask(message, transfer = []) {
             const to = running();
             return new Promise((resolve, reject) => {
@@ -52,30 +53,33 @@ export function workerClient(start, other = () => {}) {
 }
 
 // `work(key)`, one key at a time, each answer kept in `done`. Asked for others
-// meanwhile, only the newest waits its turn; the rest are superseded.
+// meanwhile, only the newest waits its turn; the rest are superseded. Asked
+// again for one that is being worked on or waiting, both get its answer.
 export function newestOnly(work, done = new Map()) {
-    let busy = false;
+    let busy = null;
     let next = null;
-    const run = (key, settle) => {
-        busy = true;
-        work(key).then(
-            (answer) => { done.set(key, answer); settle.resolve(answer); },
-            (error) => settle.reject(error),
+    const run = (one) => {
+        busy = one;
+        work(one.key).then(
+            (answer) => { done.set(one.key, answer); one.resolve(answer); },
+            (error) => one.reject(error),
         ).finally(() => {
-            busy = false;
-            if (next) {
-                const [waitingKey, waiting] = next;
-                next = null;
-                if (done.has(waitingKey)) waiting.resolve(done.get(waitingKey)); else run(waitingKey, waiting);
-            }
+            busy = null;
+            if (!next) return;
+            const waiting = next;
+            next = null;
+            if (done.has(waiting.key)) waiting.resolve(done.get(waiting.key)); else run(waiting);
         });
     };
     return (key) => {
         if (done.has(key)) return Promise.resolve(done.get(key));
-        return new Promise((resolve, reject) => {
-            if (!busy) { run(key, { resolve, reject }); return; }
-            next?.[1].reject(new Error('superseded'));
-            next = [key, { resolve, reject }];
-        });
+        for (const one of [busy, next]) if (one?.key === key) return one.answer;
+        const one = { key };
+        one.answer = new Promise((resolve, reject) => Object.assign(one, { resolve, reject }));
+        if (busy) {
+            next?.reject(new Error('superseded'));
+            next = one;
+        } else run(one);
+        return one.answer;
     };
 }

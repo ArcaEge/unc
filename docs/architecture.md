@@ -47,7 +47,7 @@ The module takes `sin`, `cos` and the rest from JavaScript, and the code keeps i
 
 Fusion's and SolidWorks' histories are read in workers, since one state can take seconds. `core/worker-client.js` is the page's side of it. Where there are no workers (Node), the same code runs in place.
 
-A Fusion design has a crew of its own (`formats/fusion/crew.js`). One worker reads the history and answers for it. When a state has a lot of faces to mesh, up to three more help, leaving a core for the page. They never see the file: each is lent some faces with all it takes to mesh them (`crates/fusion/src/jobs.rs`), so they need little memory. A helper that fails or doesn't answer is done without. `design.dispose()` ends the crew and gives its memory back.
+A Fusion design has a crew of its own (`formats/fusion/crew.js`). One worker reads the history and answers for it. When a state has a lot of faces to mesh, up to three more help, leaving a core for the page. They never see the file: each is lent some faces with all it takes to mesh them (`crates/fusion/src/jobs.rs`), so they need little memory. The worker keeps only the histories last asked about open, up to 16 MB of them, and is sent one again that it has let go of: an assembly can have hundreds. A helper that fails or doesn't answer is done without. `design.dispose()` ends the crew and gives its memory back.
 
 ## Exact shapes in an export
 

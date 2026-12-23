@@ -17,6 +17,7 @@ function most() {
     return memory < 4 ? 0 : Math.max(0, Math.min(HELPERS, cores - 2));
 }
 const HELPERS = 3;
+const AT_ONCE = 4;
 
 export function historyCrew() {
     let helpers = [];
@@ -45,28 +46,70 @@ export function historyCrew() {
         return kept.shelf((number) => places.get(number) ?? 0);
     };
 
+    // The files being read. An assembly can have hundreds, more than the worker
+    // keeps open, so each is asked about before many others are sent.
+    const loading = new Set();
     async function ask(entry) {
-        const key = client.key();
+        while (loading.size >= AT_ONCE) await Promise.race(loading);
         const { method, size } = entry;
+        const key = client.key();
         const load = async (message) => {
             const raw = message.raw.slice().buffer;
             return client.ask({ kind: 'load', key, ...message, raw }, [raw]);
         };
-        let answer = method === 0 || method === 93 ? await load({ method, size, raw: entry.raw }) : { packed: true };
-        if (answer.packed) answer = await load({ method: 0, raw: await unzipEntry(entry) });
+        const send = async () => {
+            const answer = method === 0 || method === 93 ? await load({ method, size, raw: entry.raw }) : { packed: true };
+            return answer.packed ? load({ method: 0, raw: await unzipEntry(entry) }) : answer;
+        };
+        const first = send();
+        const done = first.catch(() => {}).then(() => loading.delete(done));
+        loading.add(done);
+        const answer = await first;
+        // The worker keeps only so many open, and is sent it again after that.
+        let sending = null;
+        const about = async (message) => {
+            for (let tries = 0; ; tries++) {
+                try {
+                    return await client.ask({ key, ...message });
+                } catch (error) {
+                    if (!error.gone || tries > 2) throw error;
+                    await (sending ||= send().finally(() => { sending = null; }));
+                }
+            }
+        };
         return {
             states: answer.states,
             // One state is worked on at a time; asked for others meanwhile
             // (the timeline being dragged), only the newest waits its turn.
             state: newestOnly(async (number) => {
-                const { bodies, memory } = await client.ask({ kind: 'state', key, number });
+                const { bodies, memory } = await about({ kind: 'state', number });
                 kept.worker('reader', memory);
                 return bodies;
             }, shelfOf(answer.states)),
             ahead: (numbers) => client.tell({ kind: 'ahead', key, numbers }),
-            shape: async (number, k) => (await client.ask({ kind: 'shape', key, number, k })).shape,
+            shape: async (number, k) => (await about({ kind: 'shape', number, k })).shape,
         };
     }
+
+    async function read(entry) {
+        if (client.available) {
+            try {
+                return await ask(entry);
+            } catch (error) {
+                if (error.stopped) throw error;
+                // A browser that can't start one reads it here.
+            }
+        }
+        const bytes = await unzipEntry(entry);
+        await ready();
+        const at = readBrepHistory(bytes, { keep: false });
+        if (at) return { states: at.states, state: newestOnly(async (number) => at(number), shelfOf(at.states)), ahead() {}, shape: async (number, k) => at.shape(number, k) };
+        const bodies = readBrepBodies(bytes);
+        return { states: [null], state: async () => bodies, ahead() {}, shape: async (number, k) => readBrepShape(bytes, k) };
+    }
+    // Copies of a component have one history between them, and so have those of
+    // a linked design that was read again: it is by where in the file it is.
+    let opened = new WeakMap();
 
     return {
         // Whether work can be done ahead without holding the page up.
@@ -75,24 +118,19 @@ export function historyCrew() {
         // one state's bodies, as a promise, and another giving one body's exact
         // shape (sabShape's numbers). Without a history there is one
         // state, null: the bodies as they are.
-        async open(entry) {
-            if (client.available) {
-                try {
-                    return await ask(entry);
-                } catch (error) {
-                    if (error.stopped) throw error;
-                    // A browser that can't start one reads it here.
-                }
+        open(entry) {
+            const { buffer, byteOffset } = entry.raw;
+            if (!opened.has(buffer)) opened.set(buffer, new Map());
+            const here = opened.get(buffer);
+            if (!here.has(byteOffset)) {
+                const reading = read(entry);
+                here.set(byteOffset, reading);
+                reading.catch(() => here.delete(byteOffset));
             }
-            const bytes = await unzipEntry(entry);
-            await ready();
-            const at = readBrepHistory(bytes, { keep: false });
-            if (at) return { states: at.states, state: newestOnly(async (number) => at(number), shelfOf(at.states)), ahead() {}, shape: async (number, k) => at.shape(number, k) };
-            const bodies = readBrepBodies(bytes);
-            return { states: [null], state: async () => bodies, ahead() {}, shape: async (number, k) => readBrepShape(bytes, k) };
+            return here.get(byteOffset);
         },
         // Nothing more is to be meshed ahead.
         quiet: () => client.tell({ kind: 'quiet' }),
-        stop() { dismiss(); client.stop(); kept.clear(); },
+        stop() { dismiss(); client.stop(); kept.clear(); opened = new WeakMap(); },
     };
 }

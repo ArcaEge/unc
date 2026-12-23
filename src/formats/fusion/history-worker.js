@@ -7,7 +7,7 @@
 // never see the file, only faces with all that it takes to mesh them.
 
 import { printOf } from '../../core/kept.js';
-import { finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabShape, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
+import { closeSab, finishSab, leaveSab, lendSab, meshFaces, meshSab, openSab, sabBodies, sabShape, sabStates, takeSab, walkSab } from '../../kernels/fusion.js';
 import { memorySize, ready } from '../../kernels/module.js';
 import { unzstd } from '../../kernels/zstd.js';
 
@@ -19,20 +19,31 @@ const SHARE = 25 * RATE;
 // How long this works before it looks at its messages, in milliseconds.
 const SLICE = 8;
 
+// How many bytes of histories are kept open, the ones last used, each taking
+// about twenty times that of memory. An assembly can have hundreds. The page
+// sends one again that it asks about after that.
+const OPEN = 16 << 20;
+
+// By key, the one last used at the end: { file, size }.
 const histories = new Map();
 let helpers = [];
 let asked = false;
 // How long a helper may take over its share before it is given up on.
 const PATIENCE = 5000;
 
-// What is asked for and not yet begun. One thing is done at a time: states
-// wanted now come before those meshed ahead ("ahead"), which also stop
-// for them and start again after.
+// What is asked for and not yet begun. One thing is done at a time: what is
+// asked of a history already read, then those to read (so that each is done
+// with before many more are open), then states meshed ahead ("ahead"), which
+// also stop for the others and start again after.
 let asks = [];
 let busy = false;
 // Counts the times that nothing more was to be meshed ahead.
 let calls = 0;
 const isAhead = ({ kind }) => kind === 'ahead';
+const nextAsk = () => {
+    const now = asks.findIndex((one) => !isAhead(one) && one.kind !== 'load');
+    return now >= 0 ? now : Math.max(0, asks.findIndex((one) => !isAhead(one)));
+};
 
 // The handler is set at once and each message waits for the WebAssembly
 // module: a worker that waited for it at the top would drop the messages it
@@ -49,7 +60,9 @@ onmessage = ({ data }) => {
 async function work() {
     busy = true;
     while (asks.length) {
-        const [ask] = asks.splice(Math.max(0, asks.findIndex((one) => !isAhead(one))), 1);
+        // What the page asks next about one just read comes first.
+        if (asks.every(({ kind }) => kind === 'load')) await turn();
+        const [ask] = asks.splice(nextAsk(), 1);
         const { id } = ask;
         try {
             await ready();
@@ -74,15 +87,18 @@ async function work() {
                 if (numbers.length && calls === began) asks.push(ask);
             }
         } catch (error) {
-            postMessage({ id, error: String(error?.message || error) });
+            postMessage({ id, error: String(error?.message || error), gone: Boolean(error?.gone) });
         }
     }
     busy = false;
 }
 
 const fileOf = (key) => {
-    if (!histories.has(key)) throw new Error('no such history');
-    return histories.get(key);
+    const history = histories.get(key);
+    if (!history) throw Object.assign(new Error('no such history'), { gone: true });
+    histories.delete(key);
+    histories.set(key, history);
+    return history.file;
 };
 
 // Reads a history from its archive entry's bytes: its states, or only null,
@@ -92,7 +108,14 @@ function load({ key, method, raw, size }) {
     if (!bytes) return { packed: true };
     const file = openSab(bytes);
     const states = sabStates(file);
-    histories.set(key, file);
+    histories.set(key, { file, size: bytes.length });
+    let open = [...histories.values()].reduce((sum, history) => sum + history.size, 0);
+    for (const [other, history] of histories) {
+        if (open <= OPEN || other === key) break;
+        closeSab(history.file);
+        histories.delete(other);
+        open -= history.size;
+    }
     return { states: states?.length ? states : [null] };
 }
 

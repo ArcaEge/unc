@@ -54,9 +54,11 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
     const formatOf = (name) => byExtension.get(extensionOf(name)) || null;
 
     // What a format is given to work with, besides the file.
-    function context({ onProgress = () => {}, signal, sibling = null }) {
+    function context({ onProgress = () => {}, onBodies = null, signal, sibling = null }) {
         return {
             progress: onProgress,
+            // Takes some bodies before the design is ready, or null.
+            bodies: onBodies,
             signal,
             // Another file beside this one, by name: a buffer, or null.
             sibling: sibling || (async () => null),
@@ -90,7 +92,8 @@ export function createUnc({ plugins = [], occtBase = OCCT, mesher = () => occtMe
     // Opens a file: an address, a File or Blob, a buffer, or { kind: 'plugin id', ... }
     // for a plugin that reads something other than files.
     //
-    // Options: onProgress(event), signal (an AbortSignal), name (the file's
+    // Options: onProgress(event), onBodies(bodies, { upAxis }) (given some of the
+    // bodies of a big STEP file as they get ready), signal (an AbortSignal), name (the file's
     // name, where the source doesn't give it), format (a format's id, where
     // the name doesn't say) and sibling(name) (gives the bytes of a file
     // beside this one, or null).

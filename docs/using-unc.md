@@ -65,6 +65,10 @@ await unc.open(await readFile('bracket.step'), { name: 'bracket.step' });
 
 `stage` is `downloading` (with `received` and `total`), `unpacking`, `reading`, `placing` (with `name`) or `meshing` (with `name`, `done` and `total`). A `meshing` event may also have `share`: how far the whole opening is, from 0 to 1, for a loading bar. It never goes back, and comes several times a second while a STEP, IGES or BREP file is meshed. unc gives facts and leaves the wording to you.
 
+### Bodies ahead of the rest
+
+A big STEP file can take a minute. `onBodies(bodies, { upAxis })` is given some of its bodies each time a few are ready, where they belong, so a page can draw them meanwhile. The design that follows has these same bodies, among the rest. `upAxis` is a guess from what there is so far. Other files, and small or remembered ones, come all at once without it.
+
 ### Errors
 
 A failed opening rejects with an `Error` whose message finishes a sentence like "Couldn't preview this file: …". When a file trips a reader up, the reader's own error is on `cause` and in the console.

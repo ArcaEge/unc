@@ -20,6 +20,8 @@ export interface FormatInfo { id: string; extension: string; label: string; tier
 
 export interface OpenOptions {
     onProgress?(event: Progress): void;
+    /** Given some of a big STEP file's bodies as they get ready, before the design is, which then has these same ones. */
+    onBodies?(bodies: Body[], about: { upAxis: string }): void;
     signal?: AbortSignal;
     /** The file's name, where the source doesn't give it. */
     name?: string;
@@ -285,6 +287,8 @@ export interface MeshOptions {
 }
 export interface Context {
     progress(event: Progress): void;
+    /** Takes some of the design's bodies before it is ready, or null where the page doesn't want them. */
+    bodies: ((bodies: Body[], about: { upAxis: string }) => void) | null;
     signal?: AbortSignal;
     sibling(name: string): Promise<ArrayBuffer | null>;
     read(formatId: string, source: { buffer: ArrayBuffer; name?: string; extension?: string }): Promise<any>;

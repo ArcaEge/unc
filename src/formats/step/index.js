@@ -16,11 +16,11 @@ export const step = {
         '.brep': { label: 'BREP', tier: 'exchange' },
         '.brp': { label: 'BREP', tier: 'exchange' },
     },
-    async open({ buffer, extension, name }, { mesher, progress, signal, remember }) {
+    async open({ buffer, extension, name }, { mesher, progress, bodies, signal, remember }) {
         // It isn't started for a file whose meshes were kept.
         let worker = null;
         try {
-            return named(await readStepFile(buffer, () => (worker ||= mesher()), KIND[extension] || 'step', { name, progress, signal, remember }), name);
+            return named(await readStepFile(buffer, () => (worker ||= mesher()), KIND[extension] || 'step', { name, progress, bodies, signal, remember }), name);
         } finally {
             worker?.stop();
         }

@@ -25,6 +25,7 @@ A tier says what a file is next to others, which decides what a zip shows first:
 | | |
 | --- | --- |
 | `ctx.progress(event)` | say what is going on (the events in [using-unc.md](using-unc.md#progress)) |
+| `ctx.bodies` | takes some of the design's bodies before it is ready, as `ctx.bodies(bodies, { upAxis })`; `null` where the page doesn't want them |
 | `ctx.signal` | aborted when the page has given up; pass it to `fetch` |
 | `ctx.sibling(name)` | another file beside this one, as a buffer, or `null` |
 | `ctx.read(id, { buffer })` | read a file inside this one with another format |

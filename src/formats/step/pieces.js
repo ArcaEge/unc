@@ -150,12 +150,13 @@ function placed(shape, matrix) {
 // `node` being the tree's part it belongs in. Or null where the file can't be
 // divided. `told(share, done, total, next, time)` is told how far it is, and
 // how far it will be after about `time` milliseconds. `deflectionOf(size)` says
-// how far off a design of that size its mesh may be.
-export async function meshInPieces(bytes, mesher, { signal, told = () => {}, deflectionOf }) {
+// how far off a design of that size its mesh may be. `early(meshes)` is given some
+// of the meshes as they get ready, before the rest: the very ones the answer has.
+export async function meshInPieces(bytes, mesher, { signal, told = () => {}, deflectionOf, early = null }) {
     const splitter = await splitterFor(bytes, signal, (share) => told(0.1 * share, 0, 1));
     if (!splitter) return null;
     try {
-        return await meshed(splitter, mesher, { signal, told, deflectionOf });
+        return await meshed(splitter, mesher, { signal, told, deflectionOf, early });
     } catch {
         // Something here failed, and not OpenCascade, whose failures are seen
         // to one by one: the old way is left.
@@ -166,13 +167,15 @@ export async function meshInPieces(bytes, mesher, { signal, told = () => {}, def
     }
 }
 
-async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
+async function meshed(splitter, mesher, { signal, told, deflectionOf, early }) {
     const { items } = splitter;
     const workers = Math.max(1, mesher.workers || 1);
     // The shapes' meshes, by item, and what is still to be meshed.
     let shapes = new Map();
     let queue = [];
     let deflections = new Map();
+    // Takes the shapes that are finished, once it is known where they go.
+    let ready = null;
     // Counts the plans, so that what comes of one that was given up is let go.
     let plan = 0;
     let all = 0;
@@ -224,6 +227,7 @@ async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
             if (mine !== plan) continue;
             done += weight;
             tell();
+            ready?.(units.map(([item]) => item));
         }
     };
     const working = [];
@@ -293,6 +297,50 @@ async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
     const guesses = new Map(guessed || []);
     if (sizes.every(([item, size]) => Math.abs(guesses.get(item) - size) <= size * 1e-6)) tell();
     else await start(sizes);
+
+    // OpenCascade's own name for what has none.
+    const nameOf = (name, solid) => (solid && name === 'SHELL' && splitter.shells ? 'SOLID' : name);
+    // A shape where the outline's mesh `k` stands for it, made once.
+    const put = new Map();
+    const placedAt = (k, shape) => {
+        if (!put.has(shape)) put.set(shape, new Map());
+        const found = put.get(shape);
+        if (!found.has(k)) {
+            const { color, faceColors, name } = outline[k];
+            // Where the stand-in's face lost its colour on the way, the
+            // shape's faces do too.
+            const lost = faceColors.every((one) => !one);
+            const own = { ...shape, name: nameOf(name, shape.solid), color, faceColors: lost ? shape.faceColors.map(() => null) : shape.faceColors };
+            found.set(k, placed(own, after(stands[k].matrix, undone(shape.unit))));
+        }
+        return found.get(k);
+    };
+    let showing = Promise.resolve();
+    if (early) {
+        const standing = new Map();
+        stands.forEach((stand, k) => { if (stand) standing.set(stand.which, [...(standing.get(stand.which) || []), k]); });
+        const shown = new Set();
+        ready = (finished) => {
+            showing = showing.then(async () => {
+                const list = [];
+                const turn = turns();
+                for (const item of finished) {
+                    if (shown.has(item) || !shapes.has(item)) continue;
+                    shown.add(item);
+                    for (const k of standing.get(item) || []) {
+                        for (const shape of shapes.get(item)) {
+                            await turn();
+                            if (signal?.aborted) return;
+                            list.push(placedAt(k, shape));
+                        }
+                    }
+                }
+                if (list.length) await early(list);
+            // Showing some early is a help: the whole goes on without.
+            }).catch(() => {});
+        };
+        ready([...shapes.keys()]);
+    }
     if (boxes.length) {
         // Those shapes were meshed as if the outline were all there is.
         const deflection = deflectionOf(Math.min(...boxes.map((one) => rootSizes[one.root])));
@@ -311,8 +359,6 @@ async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
     // Each mesh of the whole, with where it goes.
     const meshes = [];
     const missing = [];
-    // OpenCascade's own name for what has none.
-    const nameOf = (name, solid) => (solid && name === 'SHELL' && splitter.shells ? 'SOLID' : name);
     const build = (node) => {
         const made = { ...node, meshes: [], children: [] };
         const own = [];
@@ -323,13 +369,8 @@ async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
         }
         // OpenCascade lists a part's solids before its other shells.
         for (const [k, shape] of [...own.filter(([, { solid }]) => solid), ...own.filter(([, { solid }]) => !solid)]) {
-            const { color, faceColors } = outline[k];
-            const name = nameOf(outline[k].name, shape.solid && stands[k]);
-            // Where the stand-in's face lost its colour on the way, the
-            // shape's faces do too.
-            const lost = faceColors.every((one) => !one);
             made.meshes.push(meshes.length);
-            meshes.push([{ ...shape, name, color, faceColors: lost ? shape.faceColors.map(() => null) : shape.faceColors }, stands[k] ? after(stands[k].matrix, undone(shape.unit)) : STILL]);
+            meshes.push([k, shape]);
         }
         if (own.length === 1) made.name = nameOf(node.name, own[0][1].solid && stands[own[0][0]]);
         made.children = (node.children || []).map(build);
@@ -339,9 +380,10 @@ async function meshed(splitter, mesher, { signal, told, deflectionOf }) {
     const tree = build(root);
     const out = [];
     const turn = turns();
-    for (const [shape, matrix] of meshes) {
+    await showing;
+    for (const [k, shape] of meshes) {
         await turn();
-        out.push(placed(shape, matrix));
+        out.push(stands[k] ? placedAt(k, shape) : placed(shape, STILL));
     }
     signal?.throwIfAborted();
     return Object.assign(out, { root: tree, missing });

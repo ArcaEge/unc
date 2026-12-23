@@ -158,6 +158,30 @@ test('a big file goes in pieces by itself, says how far it is, and comes out the
     });
 });
 
+test('some bodies come before the rest, and are the design\'s own', async () => {
+    const unc = createUnc({ mesher });
+    const early = [];
+    const design = await unc.open(assembly(1.6 * 2 ** 20), { name: 'made.step', onBodies(bodies, { upAxis }) { early.push(...bodies); assert.match(upAxis, /^[yz]$/); } });
+    const own = design.components.flatMap(({ bodies }) => bodies);
+    assert.ok(early.length > 0);
+    assert.equal(new Set(early).size, early.length);
+    assert.ok(early.every((body) => own.includes(body)));
+});
+
+test('a big file opens again from what was kept, without OpenCascade', async () => {
+    const kept = new Map();
+    const store = {
+        list: async () => [...kept.values()].map(({ entry }) => entry), get: async (key) => kept.get(key).model,
+        put: async (entry, model) => { kept.set(entry.key, { entry, model: structuredClone(model) }); }, touch: async () => {}, remove: async () => {},
+    };
+    const open = (from) => createUnc({ mesher: from, remember: { store, slow: 0 } }).open(assembly(1.6 * 2 ** 20), { name: 'made.step' });
+    const first = await open(mesher);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    const again = await open(() => assert.fail('OpenCascade is started'));
+    assert.deepEqual(again.components, first.components);
+    assert.deepEqual([again.hiddenBodies, again.details, again.upAxis], [first.hiddenBodies, first.details, first.upAxis]);
+});
+
 test('a solid of many faces is divided, and is whole again after', async () => {
     const step = stepWriter();
     const sides = 1300;

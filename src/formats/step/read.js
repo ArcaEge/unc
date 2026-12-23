@@ -6,7 +6,7 @@ import { FINENESS } from '../../occt/mesher.js';
 import { igesDetails, stepDetails, stepText } from './details.js';
 import { meshInPieces } from './pieces.js';
 import { turns } from './turns.js';
-import { stepUpAxis } from './up.js';
+import { nothing, stepUpAxis } from './up.js';
 
 const TO_CM = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0];
 
@@ -45,14 +45,17 @@ function teller(progress, name) {
 
 // IGES and plain BREP files go the same way, with `format` 'iges' or 'brep'.
 // `start` gives the mesher.
-export async function readStepFile(buffer, start, format = 'step', { name = '', progress = () => {}, signal, remember = (bytes, what, make) => make() } = {}) {
+export async function readStepFile(buffer, start, format = 'step', { name = '', progress = () => {}, bodies = null, signal, remember = (bytes, what, make) => make() } = {}) {
     const bytes = new Uint8Array(buffer);
     const tell = teller(progress, name || '');
+    const details = detailsOf(bytes, format);
+    const bodyOf = bodyMaker();
+    const early = bodies && earlyBodies(bodies, bodyOf, programsIn(details));
     try {
         const all = await remember(bytes, format, async () => {
             const mesher = start();
             if (format === 'step' && mesher.workers && bytes.length >= SMALL) {
-                const meshes = await meshInPieces(bytes, mesher, { signal, told: tell.at, deflectionOf: (size) => size * FINENESS });
+                const meshes = await meshInPieces(bytes, mesher, { signal, told: tell.at, deflectionOf: (size) => size * FINENESS, early });
                 if (meshes) return meshes;
             }
             tell.at(0, 0, 1, 0.95, bytes.length * PACE);
@@ -60,7 +63,7 @@ export async function readStepFile(buffer, start, format = 'step', { name = '', 
         });
         tell.rest();
         signal?.throwIfAborted();
-        return await designOf(all, buffer, format, tell, signal);
+        return await designOf(all, { format, details, bodyOf, tell, signal });
     } catch (error) {
         // Called off, whatever was going on fails for it.
         signal?.throwIfAborted();
@@ -70,18 +73,22 @@ export async function readStepFile(buffer, start, format = 'step', { name = '', 
     }
 }
 
-async function designOf(all, buffer, format, tell, signal) {
-    const meshes = all.filter((m) => m.index.length);
-    if (!meshes.length) throw new Error('it holds no shapes this preview can draw');
-    const bodies = [];
-    const turn = turns();
-    for (const [k, m] of meshes.entries()) {
-        if (await turn()) {
-            tell.at(0.95 + 0.05 * (k / meshes.length), k, meshes.length);
-            signal?.throwIfAborted();
-        }
+function detailsOf(bytes, format) {
+    try {
+        if (format === 'step') return stepDetails(bytes);
+        if (format === 'iges') return igesDetails(bytes);
+    } catch { /* the header is a nicety */ }
+    return [];
+}
+const programsIn = (details) => details.filter(([label]) => label === 'Made with' || label === 'Exported by').map(([, value]) => value).join('\n');
+
+// Makes the body of a mesh, the same one each time it is asked.
+function bodyMaker() {
+    const made = new Map();
+    return (m) => {
+        if (made.has(m.position)) return made.get(m.position);
         const body = bodyFrom([m], TO_CM);
-        body.name = stepText(m.name) || `Body${k + 1}`;
+        body.name = stepText(m.name);
         // A colour per face where the file gives them, else the part's own.
         const faceColours = m.faceColors.map((c) => c || m.color);
         if (faceColours.some(Boolean) && new Set(faceColours.map(String)).size > 1) {
@@ -94,19 +101,44 @@ async function designOf(all, buffer, format, tell, signal) {
         } else if (faceColours[0] || m.color) {
             body.color = faceColours[0] || m.color;
         }
+        made.set(m.position, body);
+        return body;
+    };
+}
+
+// Hands on bodies as they get ready, with which way is up as far as they tell.
+function earlyBodies(give, bodyOf, programs) {
+    const so = nothing();
+    return async (meshes) => {
+        const some = [];
+        const turn = turns();
+        for (const m of meshes) {
+            if (!m.index.length) continue;
+            await turn();
+            some.push(bodyOf(m));
+        }
+        if (!some.length) return;
+        give(some, { upAxis: stepUpAxis(programs, some, so) });
+    };
+}
+
+async function designOf(all, { format, details, bodyOf, tell, signal }) {
+    const meshes = all.filter((m) => m.index.length);
+    if (!meshes.length) throw new Error('it holds no shapes this preview can draw');
+    const bodies = [];
+    const turn = turns();
+    for (const [k, m] of meshes.entries()) {
+        if (await turn()) {
+            tell.at(0.95 + 0.05 * (k / meshes.length), k, meshes.length);
+            signal?.throwIfAborted();
+        }
+        const body = bodyOf(m);
+        body.name ||= `Body${k + 1}`;
         bodies.push(body);
     }
     const result = { ...design(bodies), components: assemblyOf(all.root, all, meshes, bodies) };
     result.hiddenBodies = result.components.flatMap((component) => component.hidden);
-    let details = [];
-    try {
-        if (format === 'step') details = stepDetails(new Uint8Array(buffer));
-        if (format === 'iges') details = igesDetails(new Uint8Array(buffer));
-    } catch { /* the header is a nicety */ }
-    if (format === 'step') {
-        const programs = details.filter(([label]) => label === 'Made with' || label === 'Exported by').map(([, value]) => value).join('\n');
-        result.upAxis = stepUpAxis(programs, bodies);
-    }
+    if (format === 'step') result.upAxis = stepUpAxis(programsIn(details), bodies);
     return { ...result, details };
 }
 

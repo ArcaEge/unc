@@ -6,6 +6,7 @@ import test from 'node:test';
 import { listZip } from '../src/core/zip.js';
 import { placeReferences, readDesign } from '../src/formats/fusion/design.js';
 import { readScene } from '../src/formats/fusion/scene.js';
+import { findBodies } from '../src/formats/fusion/undrawn.js';
 import { zipOf } from './files.js';
 
 const wide = (value) => [...new Uint8Array(Uint32Array.of(value.length).buffer), ...new Uint8Array(Uint16Array.from(value, (c) => c.charCodeAt(0)).buffer)];
@@ -93,4 +94,15 @@ test('a linked design goes where the occurrence whose record names it is', async
     assert.deepEqual([...names], ['part.f3d']);
     const [link] = assembly.components.filter((component) => component.reference);
     assert.deepEqual([link.name, link.bodies[0].triangles[0]], ['Part v2', 7]);
+});
+
+test("a B-rep file that doesn't say which bodies are in it goes by its twin", () => {
+    const [history, plain, other] = [{ name: 'a.smbh', bodies: [0] }, { name: 'a.smb', bodies: [218, 226] }, { name: 'b.smb', bodies: [300] }];
+    const files = [{ shape: history }, { shape: other }];
+    findBodies(files, [history, plain, other]);
+    assert.deepEqual(files.map(({ shape }) => shape), [plain, other]);
+    // With two it could be, neither is guessed at.
+    const unsure = [{ shape: history }];
+    findBodies(unsure, [history, plain, other]);
+    assert.equal(unsure[0].shape, history);
 });

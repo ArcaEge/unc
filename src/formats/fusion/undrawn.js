@@ -103,6 +103,17 @@ function readPlaces(segment, view) {
     return places;
 }
 
+// A design can keep its bodies in two B-rep files, one of them with the modelling
+// history. Its component names that one, whose record leaves out which bodies are
+// in it. The other's has them, in the same order, so it goes by that, where only
+// one it could be is left. `files` are the components', `shapes` all there are.
+export function findBodies(files, shapes) {
+    const listing = (shape) => shape.bodies.some(Boolean);
+    const without = files.filter(({ shape }) => !listing(shape));
+    const spare = shapes.filter((shape) => listing(shape) && !files.some((file) => file.shape === shape));
+    if (without.length === 1 && spare.length === 1) without[0].shape = spare[0];
+}
+
 // The design's components, each placed copy one, parents first, with the bodies
 // its B-rep file has. Null when there is nothing to draw. `appearanceOf` gives
 // a face's appearance by its material's id.
@@ -140,7 +151,11 @@ export async function drawExact(segment, entries, appearanceOf) {
         let shape = null;
         for (let at = component.section + LISTED[0]; at + 4 <= Math.min(next, component.section + LISTED[1]) && !shape; at++) shape = shapesById.get(view.getUint32(at, true));
         const entry = shape && entryEnding(entries, shape.name);
-        if (entry) files.set(component.id, { entry, looks: shape.bodies.map((body) => bodies.has(body) ? bodyLook(segment, view, bodies.get(body) + ID)?.id ?? null : null) });
+        if (entry) files.set(component.id, { entry, shape });
+    }
+    findBodies([...files.values()], [...shapesById.values()]);
+    for (const file of files.values()) {
+        file.looks = file.shape.bodies.map((body) => (body && bodies.has(body) ? bodyLook(segment, view, bodies.get(body) + ID)?.id ?? null : null));
     }
     if (!files.size || [...files.values()].reduce((sum, { entry }) => sum + entry.size, 0) > LIMIT) return null;
     // The biggest first, a few at once.

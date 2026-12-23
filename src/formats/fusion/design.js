@@ -198,7 +198,9 @@ export async function placeReferences(design, rootBytes, entries, names) {
     if (!redirections || !segment) return placed;
     let stream;
     try { stream = JSON.parse(utf8.decode(await unzipEntry(redirections))); } catch { return placed; }
-    const versions = new Map((stream.designs || []).map((d) => [d.targetFileName, d['file-version']]));
+    // One with nothing linked can have an empty object where the list goes.
+    const listOf = (value) => (Array.isArray(value) ? value : []);
+    const versions = new Map(listOf(stream?.designs).map((d) => [d.targetFileName, d['file-version']]));
     const bulk = await unzipEntry(segment);
     const view = new DataView(bulk.buffer, bulk.byteOffset, bulk.byteLength);
     const matrixAt = (k) => {
@@ -209,9 +211,9 @@ export async function placeReferences(design, rootBytes, entries, names) {
         // As the scene's are: column by column.
         return [m[0], m[4], m[8], 0, m[1], m[5], m[9], 0, m[2], m[6], m[10], 0, m[3], m[7], m[11], 1];
     };
-    for (const reference of stream.references || []) {
+    for (const reference of listOf(stream?.references)) {
         if (reference.type !== 'XREF' || !entries.has(reference.relativePath)) continue;
-        const guid = reference.properties?.map((p) => p.neutronRole?.value).find(Boolean);
+        const guid = listOf(reference.properties).map((p) => p.neutronRole?.value).find(Boolean);
         if (!guid) continue;
         const found = [];
         for (let at = 0; (at = findUtf16(bulk, guid, at, bulk.length)) >= 0; at += guid.length * 2) found.push(at);

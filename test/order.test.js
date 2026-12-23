@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { designEntries } from '../src/formats/fusion/bytes.js';
 import { readShapes } from '../src/formats/fusion/components.js';
-import { placeInTimeline } from '../src/formats/fusion/design.js';
+import { placeInTimeline, placeReferences } from '../src/formats/fusion/design.js';
 import { withHistory } from '../src/formats/fusion/rollback.js';
 import { inOrder, readTimeline } from '../src/formats/fusion/timeline.js';
+import { zipOf } from './files.js';
 
 // Writes made-up records as a design's segment has them.
 function writer() {
@@ -135,4 +136,15 @@ test('a B-rep file is known by its number, with the bodies in it', () => {
     const shape = readShapes(segment).get(77);
     assert.equal(shape.name, name);
     assert.equal(shape.bodies[0], 501);
+});
+
+test('a design that links to nothing opens, whatever stands where its links would be', async () => {
+    for (const references of [{}, [], null, undefined, 'none']) {
+        const root = zipOf({
+            'RedirectionsStream.dat': new TextEncoder().encode(JSON.stringify({ designs: references, references })),
+            'Asset[Active]/FusionDesignSegmentType1/BulkStream.dat': new Uint8Array(64),
+        });
+        const placed = await placeReferences({ components: [], linkPlaces: [] }, root, new Map(), new Map());
+        assert.equal(placed.size, 0);
+    }
 });

@@ -136,26 +136,36 @@ function rolling(design, crew) {
     };
 }
 
+// Which component each step of a timeline changed, by place in the list, or -1:
+// the one whose history has it as a state. Each counts its own, so a step's id
+// can turn up in several; then it is the one whose last step so far is the one
+// this step says came before it. Where that leaves more than one (or none), it
+// is the one whose record comes last before the step in the design.
+export function ownersOf(timeline, states, sections) {
+    const last = states.map((list) => list?.[0]);
+    return timeline.map((step) => {
+        if (!Number.isFinite(step.id) || step.id < 0) return -1;
+        const all = [...states.keys()].filter((k) => states[k]?.includes(step.id));
+        const next = all.filter((k) => last[k] === step.previous);
+        const candidates = next.length ? next : all;
+        const before = candidates.filter((k) => sections[k] >= 0 && sections[k] <= step.at);
+        const owner = before.length ? before.reduce((best, k) => (sections[k] > sections[best] ? k : best)) : candidates[0] ?? -1;
+        if (owner >= 0) last[owner] = step.id;
+        return owner;
+    });
+}
+
 // An assembly keeps each component's history in that component's own B-rep
-// file, and each timeline feature is a state of the one it changed. A
-// feature's id can turn up in more than one component's history (each
-// counts its own); it belongs to the one whose record comes last before
-// the feature in the design.
+// file, and each timeline feature is a state of the one it changed.
 function withComponentHistories(design, crew) {
     const open = () => design.componentHistories(crew);
     const sections = design.componentSections || [];
+    let owners = null;
     // Each component's state after `count` steps.
     const numbersAt = (histories, count) => {
-        const owner = (step) => {
-            const candidates = histories.map((h, k) => (h && h.states.includes(step.id) ? k : -1)).filter((k) => k >= 0);
-            if (candidates.length < 2) return candidates[0] ?? -1;
-            const before = candidates.filter((k) => sections[k] >= 0 && sections[k] <= step.at);
-            const pick = (list) => list.reduce((best, k) => (sections[k] > sections[best] ? k : best), list[0]);
-            return before.length ? pick(before) : candidates[0];
-        };
-        const done = design.timeline.slice(0, count).filter((step) => Number.isFinite(step.id) && step.id >= 0);
+        owners ||= ownersOf(design.timeline, histories.map((h) => h?.states), sections);
         return histories.map((states, k) => {
-            const own = states ? done.filter((step) => owner(step) === k).map((step) => step.id) : [];
+            const own = states ? design.timeline.slice(0, count).filter((_, at) => owners[at] === k).map((step) => step.id) : [];
             // Before its first feature the component has no bodies yet.
             return own.length ? Math.max(...own) : -Infinity;
         });

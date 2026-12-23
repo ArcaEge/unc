@@ -45,10 +45,10 @@ export async function readDesign(bytes) {
     faceColour.paint = (body, appearance, materials) => looks.paint(Object.assign(body, {
         appearance: appearance || null, faceAppearances: Array.from(body.faceStarts, (_, k) => (materials?.[k] && lookOf(bulk, materials[k])) || null),
     }));
-    const features = bulk ? readTimeline(bulk) : [];
+    const design = components && bulk ? readComponents(bulk) : null;
+    const features = bulk ? readTimeline(bulk, [...design?.components.values() ?? []].slice(1).map((component) => component.section)) : [];
     const timeline = features.filter((feature) => !feature.copied);
     if (bulk) attachParameters(timeline, readParameters(bulk));
-    const design = components && bulk ? readComponents(bulk) : null;
     if (components && design && components.some((c) => c.instance !== null && c.instance !== design.root)) {
         // Each component names its own bodies; copies of one share them.
         components = nameComponents(components, design);
@@ -63,6 +63,10 @@ export async function readDesign(bytes) {
             if (!ids) nameBodies([component], everyBody, component.matrix, 0.1);
         }
         nameComponentSketches(components, features);
+        // Newer files don't list whose each sketch is either, which matters
+        // little where one component has them all.
+        const sketched = components.filter((component) => component.sketches.length);
+        if (sketched.length === 1 && !sketched[0].component?.sketches) nameSketches(sketched, timeline);
         // Each component's own history, from the B-rep file its record names.
         const histories = components.map((component) => (component.component?.brep ? entryEnding(entries, component.component.brep) : null));
         if (histories.some(Boolean)) {

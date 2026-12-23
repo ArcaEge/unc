@@ -3,11 +3,14 @@
 import { utf16 } from './bytes.js';
 
 // A feature record: i32 own id, its name, its number, a run of zeros, a 1,
-// then (11 bytes on) the id of the feature before it and the bytes 04 01 00 00.
-// Sketches carry -1 for both ids and sit outside that chain.
-export function readTimeline(segment) {
+// then (11 bytes on) the id of the feature before it, the version of Fusion's
+// format it was last saved with (0xfc, 0x101, 0x104, ...), 8 bytes, a version
+// again (mostly the same) and a 1. A design worked on for long has steps of
+// several versions. Sketches carry -1 for both ids and sit outside that chain.
+// `sections` is where the segment turns to each component but the root.
+export function readTimeline(segment, sections = []) {
     const view = new DataView(segment.buffer, segment.byteOffset, segment.byteLength);
-    let features = [];
+    const features = [];
     for (let i = 4; i + 80 < segment.length; i++) {
         const length = segment[i];
         if (!length || length > 48 || segment[i + 1] || segment[i + 2] || segment[i + 3]) continue;
@@ -23,17 +26,12 @@ export function readTimeline(segment) {
         // Some features (a combine, a joint, ...) carry ten more bytes
         // before the id of the one before them: a 1, then a u32.
         const shift = segment[q + 10] === 1 ? 10 : 0;
-        // A sketch that came in with a pasted component is written with
-        // 0x101; it belongs to that component, not to the design's timeline.
-        // Newer Fusion versions write every feature with 0x101, so a file
-        // with no 0x104 feature at all has its timeline in those.
-        const flags = view.getUint32(q + 15 + shift, true);
-        if (flags !== 0x104 && flags !== 0x101) continue;
-        const copied = flags === 0x101;
+        const version = view.getUint32(q + 15 + shift, true);
+        if (!isVersion(version) || !isVersion(view.getUint32(q + 27 + shift, true)) || segment[q + 31 + shift] !== 1) continue;
         const name = utf16.decode(segment.subarray(i + 4, i + 4 + length * 2));
         if (/[\u0000-\u001f]/.test(name)) continue;
         features.push({
-            copied,
+            version,
             id: view.getInt32(i - 4, true),
             previous: view.getInt32(q + 11 + shift, true),
             name: `${name}${number || ''}`,
@@ -47,14 +45,12 @@ export function readTimeline(segment) {
         });
         i = q;
     }
-    // Where most features are 0x104, the 0x101 ones came in with pasted
-    // components. Newer files write nearly all with 0x101; there it marks
-    // nothing.
-    const marked = features.filter((feature) => !feature.copied).length;
-    if (marked && marked * 2 > features.length) {
-        features = features.filter((feature) => !feature.copied || feature.sketch);
-    } else {
-        features.forEach((feature) => { feature.copied = false; });
+    // A sketch that came in with a pasted component belongs to that component,
+    // not to the design's timeline. It keeps the version it was made with, so
+    // it is one in a component that is older than anything else done here.
+    const oldest = Math.min(...features.filter((feature) => !feature.sketch).map((feature) => feature.version));
+    for (const feature of features) {
+        feature.copied = feature.sketch && feature.version < oldest && Number.isFinite(oldest) && sections.some((at) => at >= 0 && at < feature.at);
     }
     // File order is nearly the timeline's order; features moved after the
     // fact are not, so lay the chained ones out by their chain, in the slots
@@ -79,6 +75,8 @@ export function readTimeline(segment) {
     let next = 0;
     return features.map((feature) => (feature.sketch ? feature : placed.get(next++)));
 }
+
+const isVersion = (value) => value >= 0x80 && value < 0x200;
 
 // A feature's record starts with a class tag (u32 3, then three digits) and
 // its id. In an extrude's, the u32 13 bytes after that (23 when it starts
